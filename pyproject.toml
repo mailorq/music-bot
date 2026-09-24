@@ -53,6 +53,7 @@ select = ["E", "F", "B", "I", "UP"]
 [tool.mypy]
 python_version = "3.14"
 strict = true
+plugins = ["pydantic.mypy"]
 mypy_path = "src"
 files = ["src"]
 

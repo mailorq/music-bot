@@ -3,13 +3,18 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", env_ignore_empty=True, extra="ignore")
 
     bot_token: SecretStr
     spotify_client_id: SecretStr | None = None
     spotify_client_secret: SecretStr | None = None
+    soundcloud_client_id: SecretStr | None = None
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql+asyncpg://music:music@localhost:5432/music"
     rabbitmq_url: str = "amqp://guest:guest@localhost:5672//"
     search_timeout_seconds: float = Field(default=4.0, gt=0, le=30)
     max_search_results: int = Field(default=5, ge=1, le=10)
+    webhook_base_url: str | None = None
+    webhook_secret: SecretStr | None = None
+    webhook_host: str = "0.0.0.0"
+    webhook_port: int = Field(default=8080, ge=1, le=65535)

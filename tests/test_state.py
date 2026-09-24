@@ -1,0 +1,60 @@
+from typing import cast
+
+import pytest
+from redis.asyncio import Redis
+
+from music_bot.models import Provider, Track
+from music_bot.state import ResultStore
+from music_bot.views import search_results_view
+
+
+class MemoryRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, bytes] = {}
+        self.ttl: int | None = None
+
+    async def set(self, key: str, value: bytes, ex: int) -> None:
+        self.values[key] = value
+        self.ttl = ex
+
+    async def get(self, key: str) -> bytes | None:
+        return self.values.get(key)
+
+
+@pytest.mark.asyncio
+async def test_result_session_is_bound_to_user_and_index() -> None:
+    redis = MemoryRedis()
+    store = ResultStore(cast(Redis, redis), ttl_seconds=60)
+    track = Track(
+        provider=Provider.YOUTUBE_MUSIC,
+        provider_id="sample",
+        title="title",
+        artist="artist",
+        url="https://music.youtube.com/watch?v=ZrOKjDZOtkA",
+    )
+
+    token = await store.save(42, [track])
+
+    assert len(token) == 12
+    assert redis.ttl == 60
+    assert await store.get(token, 0, 42) == track
+    assert await store.get(token, 0, 43) is None
+    assert await store.get(token, 1, 42) is None
+    assert await store.get("missing-token", 0, 42) is None
+
+
+def test_search_result_view_escapes_provider_text() -> None:
+    track = Track(
+        provider=Provider.SPOTIFY,
+        provider_id="sample",
+        title="<song>",
+        artist="a & b",
+        url="https://open.spotify.com/track/sample",
+    )
+
+    text, markup = search_results_view([track], "abcdefghijkl")
+
+    assert "&lt;song&gt;" in text
+    assert "a &amp; b" in text
+    assert "<song>" not in text
+    assert markup.inline_keyboard[0][0].callback_data == "view:abcdefghijkl:0"
