@@ -22,7 +22,8 @@ jobs:
           python-version: "3.14"
           enable-cache: true
       - run: uv sync --locked --extra dev
-      - run: uv run ruff check src tests
-      - run: uv run ruff format --check src tests
+      - run: uv run ruff check src tests migrations
+      - run: uv run ruff format --check src tests migrations
       - run: uv run mypy
       - run: uv run pytest -q
+      - run: BOT_TOKEN=123456:testtoken uv run alembic upgrade head --sql > /dev/null

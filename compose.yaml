@@ -1,0 +1,98 @@
+x-app-env: &app-env
+  BOT_TOKEN: ${BOT_TOKEN:?set bot token}
+  SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+  SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
+  SOUNDCLOUD_CLIENT_ID: ${SOUNDCLOUD_CLIENT_ID:-}
+  REDIS_URL: redis://redis:6379/0
+  DATABASE_URL: postgresql+asyncpg://music:music@postgres:5432/music
+  DATABASE_SYNC_URL: postgresql+psycopg://music:music@postgres:5432/music
+  RABBITMQ_URL: amqp://music:music@rabbitmq:5672//
+  WEBHOOK_BASE_URL: ${WEBHOOK_BASE_URL:-}
+  WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+
+x-app: &app
+  build: .
+  environment: *app-env
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: music
+      POSTGRES_USER: music
+      POSTGRES_PASSWORD: music
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U music -d music"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:8-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: music
+      RABBITMQ_DEFAULT_PASS: music
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  bot:
+    <<: *app
+    ports:
+      - "8080:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    command: ["celery", "-A", "music_bot.worker:celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    cpus: 2
+    mem_limit: 1g
+    tmpfs:
+      - /tmp:size=512m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+
+  beat:
+    <<: *app
+    command: ["celery", "-A", "music_bot.worker:celery_app", "beat", "--loglevel=info"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
