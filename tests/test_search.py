@@ -1,0 +1,123 @@
+from collections.abc import Sequence
+
+import pytest
+from pydantic import ValidationError
+
+from music_bot.models import Provider, SearchQuery, Track
+from music_bot.providers import SpotifyProvider, YoutubeMusicProvider
+from music_bot.search import SearchService
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "a", "x" * 101, "https://example.com", "song.example", "hello 😀", "song\nname"],
+)
+def test_query_rejects_unsupported_input(text: str) -> None:
+    with pytest.raises(ValidationError):
+        SearchQuery(text=text)
+
+
+def test_query_accepts_song_title_and_normalizes_spaces() -> None:
+    assert SearchQuery(text="  AC DC   Back in Black  ").text == "AC DC Back in Black"
+
+
+def test_track_rejects_wrong_provider_host() -> None:
+    with pytest.raises(ValidationError):
+        Track(
+            provider=Provider.SPOTIFY,
+            provider_id="abc",
+            title="title",
+            artist="artist",
+            url="https://example.com/track/abc",
+        )
+
+
+def test_youtube_provider_parses_song() -> None:
+    class Client:
+        def search(self, query: str, filter: str, limit: int) -> list[dict[str, object]]:
+            assert (query, filter, limit) == ("oasis wonderwall", "songs", 2)
+            return [
+                {
+                    "videoId": "ZrOKjDZOtkA",
+                    "title": "Wonderwall",
+                    "artists": [{"name": "Oasis"}],
+                    "duration_seconds": 259,
+                    "thumbnails": [{"url": "https://example.com/art.jpg"}],
+                }
+            ]
+
+    provider = YoutubeMusicProvider.__new__(YoutubeMusicProvider)
+    provider._client = Client()
+
+    tracks = provider.search("oasis wonderwall", 2)
+
+    assert len(tracks) == 1
+    assert tracks[0].provider_id == "ZrOKjDZOtkA"
+    assert tracks[0].duration_seconds == 259
+
+
+def test_spotify_provider_parses_track() -> None:
+    class Client:
+        def search(self, q: str, type: str, limit: int) -> dict[str, object]:
+            assert (q, type, limit) == ("oasis wonderwall", "track", 2)
+            return {
+                "tracks": {
+                    "items": [
+                        {
+                            "id": "spotify-id",
+                            "name": "Wonderwall",
+                            "artists": [{"name": "Oasis"}],
+                            "album": {"images": []},
+                            "external_urls": {
+                                "spotify": "https://open.spotify.com/track/spotify-id"
+                            },
+                            "duration_ms": 259000,
+                        }
+                    ]
+                }
+            }
+
+    provider = SpotifyProvider.__new__(SpotifyProvider)
+    provider._client = Client()
+
+    tracks = provider.search("oasis wonderwall", 2)
+
+    assert len(tracks) == 1
+    assert tracks[0].provider is Provider.SPOTIFY
+    assert tracks[0].duration_seconds == 259
+
+
+@pytest.mark.asyncio
+async def test_search_merges_and_ranks_provider_results() -> None:
+    class ProviderStub:
+        def __init__(self, name: Provider, tracks: Sequence[Track]) -> None:
+            self.name = name
+            self._tracks = tracks
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            return list(self._tracks[:limit])
+
+    exact = Track(
+        provider=Provider.YOUTUBE_MUSIC,
+        provider_id="exact",
+        title="Wonderwall",
+        artist="Oasis",
+        url="https://music.youtube.com/watch?v=ZrOKjDZOtkA",
+    )
+    other = Track(
+        provider=Provider.SPOTIFY,
+        provider_id="other",
+        title="Different Song",
+        artist="Someone",
+        url="https://open.spotify.com/track/other",
+    )
+    service = SearchService(
+        [
+            ProviderStub(Provider.YOUTUBE_MUSIC, [exact, exact]),
+            ProviderStub(Provider.SPOTIFY, [other]),
+        ]
+    )
+
+    results = await service.search("Wonderwall Oasis", limit=5)
+
+    assert results == [exact, other]
