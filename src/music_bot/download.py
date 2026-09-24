@@ -1,0 +1,208 @@
+import subprocess
+from pathlib import Path
+from typing import Any, cast
+from urllib.parse import urlparse
+
+import httpx
+from rapidfuzz import fuzz
+from yt_dlp import YoutubeDL
+from yt_dlp.utils import DownloadError as YtDlpDownloadError
+
+from music_bot.models import Provider, Track
+
+_MAX_SOURCE_BYTES = 100 * 1024 * 1024
+_MAX_AUDIO_SECONDS = 15 * 60
+_MAX_ARTWORK_BYTES = 2 * 1024 * 1024
+_ARTWORK_HOSTS = {
+    "i.scdn.co",
+    "lh3.googleusercontent.com",
+    "i1.sndcdn.com",
+    "i2.sndcdn.com",
+    "i3.sndcdn.com",
+    "i4.sndcdn.com",
+}
+
+
+class DownloadError(Exception):
+    pass
+
+
+class Mp3Downloader:
+    def __init__(self, ffmpeg_path: str = "ffmpeg", ffprobe_path: str = "ffprobe") -> None:
+        self._ffmpeg_path = ffmpeg_path
+        self._ffprobe_path = ffprobe_path
+
+    def download(self, track: Track, directory: Path) -> Path:
+        directory.mkdir(parents=True, exist_ok=True)
+        source_url = self._source_url(track)
+        options: dict[str, Any] = {
+            "format": "bestaudio/best",
+            "outtmpl": str(directory / "source.%(ext)s"),
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+            "socket_timeout": 10,
+            "retries": 2,
+            "fragment_retries": 2,
+            "max_filesize": _MAX_SOURCE_BYTES,
+            "cachedir": False,
+            "restrictfilenames": True,
+        }
+        try:
+            with YoutubeDL(options) as ydl:
+                raw_info = ydl.extract_info(source_url, download=False)
+                info = _single_info(raw_info)
+                duration = info.get("duration")
+                if isinstance(duration, (int, float)) and duration > _MAX_AUDIO_SECONDS:
+                    raise DownloadError("track exceeds duration limit")
+                if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}:
+                    raise DownloadError("live audio is not supported")
+                webpage_url = info.get("webpage_url")
+                if not isinstance(webpage_url, str):
+                    raise DownloadError("source url is missing")
+                downloaded = ydl.extract_info(webpage_url, download=True)
+                download_info = _single_info(downloaded)
+                source = Path(ydl.prepare_filename(download_info)).resolve()
+        except YtDlpDownloadError as error:
+            raise DownloadError("source download failed") from error
+
+        if not source.is_relative_to(directory.resolve()) or not source.is_file():
+            raise DownloadError("source file is missing")
+        if source.stat().st_size > _MAX_SOURCE_BYTES:
+            raise DownloadError("source file exceeds size limit")
+
+        artwork = self._download_artwork(track.artwork_url, directory)
+        output = directory / "track.mp3"
+        command = [
+            self._ffmpeg_path,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-i",
+            str(source),
+        ]
+        if artwork is not None:
+            command.extend(["-i", str(artwork)])
+        command.extend(["-map", "0:a:0"])
+        if artwork is not None:
+            command.extend(["-map", "1:v:0", "-c:v", "mjpeg", "-disposition:v", "attached_pic"])
+        command.extend(
+            [
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "192k",
+                "-t",
+                str(_MAX_AUDIO_SECONDS),
+                "-id3v2_version",
+                "3",
+                "-metadata",
+                f"title={track.title}",
+                "-metadata",
+                f"artist={track.artist}",
+                "-f",
+                "mp3",
+                str(output),
+            ]
+        )
+        try:
+            subprocess.run(command, check=True, capture_output=True, timeout=120)
+            probe = subprocess.run(
+                [
+                    self._ffprobe_path,
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=codec_name",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(output),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            raise DownloadError("audio conversion failed") from error
+        if probe.stdout.strip() != "mp3" or not output.is_file() or output.stat().st_size == 0:
+            raise DownloadError("invalid mp3 output")
+        if output.stat().st_size > 50 * 1024 * 1024:
+            raise DownloadError("mp3 exceeds telegram size limit")
+        return output
+
+    def _source_url(self, track: Track) -> str:
+        if track.provider is not Provider.SPOTIFY:
+            return track.url
+        query = f"{track.artist} {track.title} audio"
+        try:
+            with YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 10}) as ydl:
+                raw = ydl.extract_info(f"ytsearch3:{query}", download=False)
+        except YtDlpDownloadError as error:
+            raise DownloadError("source search failed") from error
+        if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
+            raise DownloadError("no matching audio source")
+        candidates = [item for item in raw["entries"] if isinstance(item, dict)]
+        if not candidates:
+            raise DownloadError("no matching audio source")
+        best = max(
+            candidates,
+            key=lambda item: fuzz.token_set_ratio(
+                f"{track.artist} {track.title}", str(item.get("title", ""))
+            ),
+        )
+        score = fuzz.token_set_ratio(f"{track.artist} {track.title}", str(best.get("title", "")))
+        webpage_url = best.get("webpage_url")
+        if score < 70 or not isinstance(webpage_url, str):
+            raise DownloadError("no matching audio source")
+        host = urlparse(webpage_url).hostname
+        if urlparse(webpage_url).scheme != "https" or host not in {
+            "www.youtube.com",
+            "music.youtube.com",
+            "youtube.com",
+        }:
+            raise DownloadError("invalid audio source")
+        return webpage_url
+
+    def _download_artwork(self, url: str | None, directory: Path) -> Path | None:
+        if url is None:
+            return None
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.hostname not in _ARTWORK_HOSTS:
+            return None
+        destination = directory / "artwork"
+        try:
+            with httpx.Client(timeout=10, follow_redirects=False) as client:
+                with client.stream("GET", url) as response:
+                    response.raise_for_status()
+                    if response.headers.get("content-type", "").split(";")[0] not in {
+                        "image/jpeg",
+                        "image/png",
+                        "image/webp",
+                    }:
+                        return None
+                    size = 0
+                    with destination.open("wb") as output:
+                        for chunk in response.iter_bytes():
+                            size += len(chunk)
+                            if size > _MAX_ARTWORK_BYTES:
+                                return None
+                            output.write(chunk)
+            return destination
+        except httpx.HTTPError, OSError:
+            return None
+
+
+def _single_info(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise DownloadError("source metadata is missing")
+    if "entries" in raw:
+        entries = raw["entries"]
+        if not isinstance(entries, list) or not entries:
+            raise DownloadError("source is empty")
+        return _single_info(entries[0])
+    return cast(dict[str, Any], raw)

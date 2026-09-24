@@ -1,0 +1,111 @@
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from music_bot import download
+from music_bot.models import Provider, Track
+
+
+def _track(provider: Provider = Provider.YOUTUBE_MUSIC) -> Track:
+    url = (
+        "https://music.youtube.com/watch?v=ZrOKjDZOtkA"
+        if provider is Provider.YOUTUBE_MUSIC
+        else "https://open.spotify.com/track/sample"
+    )
+    return Track(
+        provider=provider,
+        provider_id="sample",
+        title="Wonderwall",
+        artist="Oasis",
+        url=url,
+    )
+
+
+def test_download_uses_native_mp3_encoder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            self.path = tmp_path / "source.webm"
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+            if download:
+                self.path.write_bytes(b"source")
+            return {"webpage_url": url, "duration": 259}
+
+        def prepare_filename(self, info: dict[str, Any]) -> str:
+            return str(self.path)
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        if command[0] == "ffmpeg":
+            Path(command[-1]).write_bytes(b"mp3")
+            return subprocess.CompletedProcess(command, 0)
+        return subprocess.CompletedProcess(command, 0, stdout="mp3\n")
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+    monkeypatch.setattr(download.subprocess, "run", fake_run)
+
+    output = download.Mp3Downloader().download(_track(), tmp_path)
+
+    assert output.name == "track.mp3"
+    assert "libmp3lame" in calls[0]
+    assert "-f" in calls[0]
+    assert calls[1][0] == "ffprobe"
+
+
+def test_download_rejects_long_audio(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+            assert not download
+            return {"webpage_url": url, "duration": 901}
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+
+    with pytest.raises(download.DownloadError, match="duration"):
+        download.Mp3Downloader().download(_track(), tmp_path)
+
+
+def test_spotify_source_requires_matching_title(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+            assert url.startswith("ytsearch3:")
+            return {
+                "entries": [
+                    {
+                        "title": "completely different music",
+                        "webpage_url": "https://www.youtube.com/watch?v=ZrOKjDZOtkA",
+                    }
+                ]
+            }
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+
+    with pytest.raises(download.DownloadError, match="matching"):
+        download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
