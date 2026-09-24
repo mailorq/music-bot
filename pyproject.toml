@@ -16,6 +16,7 @@ dependencies = [
     "httpx>=0.28,<1",
     "orjson>=3.10,<4",
     "pydantic-settings>=2.10,<3",
+    "prometheus-client>=0.23,<1",
     "psycopg[binary]>=3.2,<4",
     "rapidfuzz>=3.14,<4",
     "redis>=6,<8",

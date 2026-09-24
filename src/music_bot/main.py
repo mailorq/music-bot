@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import logging
 import re
+from time import monotonic
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -18,6 +19,14 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from music_bot.config import Settings
 from music_bot.db import create_async_sessions, enqueue_download
+from music_bot.logging_config import configure_logging
+from music_bot.metrics import (
+    CALLBACK_REQUESTS,
+    DOWNLOAD_ENQUEUE,
+    SEARCH_LATENCY,
+    SEARCH_REQUESTS,
+    start_metrics,
+)
 from music_bot.models import SearchQuery, Track
 from music_bot.providers import (
     SearchProvider,
@@ -74,53 +83,70 @@ class MusicBot:
         if message.chat.type != ChatType.PRIVATE:
             return
         if message.from_user is None or message.text is None:
+            SEARCH_REQUESTS.labels("invalid_type").inc()
             await message.answer("принимаю только текстовое название песни")
             return
         try:
             query = SearchQuery(text=message.text).text
         except ValidationError:
+            SEARCH_REQUESTS.labels("invalid_query").inc()
             await message.answer("нужно название от 2 до 100 символов без ссылок и эмодзи")
             return
         try:
             if not await self.limiter.allow_search(message.from_user.id):
+                SEARCH_REQUESTS.labels("rate_limited").inc()
                 await message.answer("слишком много запросов. попробуй немного позже")
                 return
-            tracks = await self.search.search(query, self.settings.max_search_results)
+            started = monotonic()
+            try:
+                tracks = await self.search.search(query, self.settings.max_search_results)
+            finally:
+                SEARCH_LATENCY.observe(monotonic() - started)
             if not tracks:
+                SEARCH_REQUESTS.labels("empty").inc()
                 await message.answer("ничего не найдено или источники временно недоступны")
                 return
             token = await self.results.save(message.from_user.id, tracks)
+            SEARCH_REQUESTS.labels("ok").inc()
         except RedisError:
-            logger.exception("redis unavailable during search")
+            SEARCH_REQUESTS.labels("redis_error").inc()
+            logger.error("redis unavailable during search")
             await message.answer("поиск временно недоступен")
             return
         text, markup = search_results_view(tracks, token)
         await message.answer(text, reply_markup=markup)
 
     async def on_callback(self, callback: CallbackQuery) -> None:
-        if callback.data is None or callback.message is None:
+        if (
+            callback.data is None
+            or not isinstance(callback.message, Message)
+            or callback.message.chat.type != ChatType.PRIVATE
+        ):
             await callback.answer("результат недоступен")
             return
         match = _RESULT_CALLBACK.fullmatch(callback.data)
         if match is None:
+            CALLBACK_REQUESTS.labels("unknown").inc()
             await callback.answer("неизвестное действие")
             return
         try:
             if not await self.limiter.allow_callback(callback.from_user.id):
+                CALLBACK_REQUESTS.labels("rate_limited").inc()
                 await callback.answer("слишком часто", show_alert=True)
                 return
             track = await self.results.get(
                 match.group(2), int(match.group(3)), callback.from_user.id
             )
         except RedisError:
+            CALLBACK_REQUESTS.labels("redis_error").inc()
             await callback.answer("результат временно недоступен", show_alert=True)
             return
         if track is None:
+            CALLBACK_REQUESTS.labels("expired").inc()
             await callback.answer("результат устарел. повтори поиск", show_alert=True)
             return
+        CALLBACK_REQUESTS.labels(match.group(1)).inc()
         await callback.answer("готовлю mp3" if match.group(1) == "download" else None)
-        if not isinstance(callback.message, Message):
-            return
         if match.group(1) == "download":
             await self._schedule_download(
                 callback.message,
@@ -150,6 +176,7 @@ class MusicBot:
         try:
             await asyncio.wait_for(self._enqueue_slots.acquire(), timeout=0.1)
         except TimeoutError:
+            DOWNLOAD_ENQUEUE.labels("busy").inc()
             await message.answer("очередь загрузки занята. попробуй позже")
             return
         try:
@@ -157,7 +184,9 @@ class MusicBot:
                 self.sessions, request_key, user_id, message.chat.id, track
             )
             await asyncio.to_thread(self.celery.send_task, "music_bot.download", args=[str(job_id)])
+            DOWNLOAD_ENQUEUE.labels("ok").inc()
         except (SQLAlchemyError, OperationalError, OSError) as error:
+            DOWNLOAD_ENQUEUE.labels("error").inc()
             logger.error("download enqueue failed", extra={"error_type": type(error).__name__})
             await message.answer("очередь загрузки временно недоступна")
         finally:
@@ -206,8 +235,9 @@ class MusicBot:
 
 
 def run() -> None:
-    logging.basicConfig(level=logging.INFO)
+    configure_logging()
     settings = Settings()
+    start_metrics(settings.metrics_port)
     app = MusicBot(settings)
     if settings.webhook_base_url is not None:
         app.run_webhook()
