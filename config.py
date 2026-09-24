@@ -1,3 +1,0 @@
-BOT_TOKEN=""
-
-SPOTIFY_API_TOKEN = ''
