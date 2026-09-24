@@ -16,11 +16,12 @@ dependencies = [
     "httpx>=0.28,<1",
     "orjson>=3.10,<4",
     "pydantic-settings>=2.10,<3",
+    "psycopg[binary]>=3.2,<4",
     "rapidfuzz>=3.14,<4",
     "redis>=6,<8",
     "soundcloud-v2==1.7.0",
     "spotipy==2.26.0",
-    "sqlalchemy>=2.0,<3",
+    "sqlalchemy[asyncio]>=2.0,<3",
     "yt-dlp>=2025.1",
     "ytmusicapi==1.12.3",
 ]
@@ -58,5 +59,5 @@ mypy_path = "src"
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["spotipy.*", "soundcloud.*", "yt_dlp.*", "ytmusicapi.*"]
+module = ["celery.*", "kombu.*", "spotipy.*", "soundcloud.*", "yt_dlp.*", "ytmusicapi.*"]
 ignore_missing_imports = true
