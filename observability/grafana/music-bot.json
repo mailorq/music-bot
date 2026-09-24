@@ -37,6 +37,14 @@
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
       "targets": [{"expr": "sum by (outcome) (rate(music_download_enqueue_total[5m]))", "refId": "A"}]
+    },
+    {
+      "id": 5,
+      "title": "search cache lookups per second",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "targets": [{"expr": "sum by (outcome) (rate(music_search_cache_total[5m]))", "refId": "A"}]
     }
   ]
 }

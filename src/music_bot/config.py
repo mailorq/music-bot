@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     rabbitmq_url: str = "amqp://guest:guest@localhost:5672//"
     search_timeout_seconds: float = Field(default=4.0, gt=0, le=30)
     max_search_results: int = Field(default=5, ge=1, le=10)
+    upstream_search_per_second: int = Field(default=100, ge=1, le=10_000)
     webhook_base_url: str | None = None
     webhook_secret: SecretStr | None = None
     webhook_host: str = "0.0.0.0"

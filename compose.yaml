@@ -3,6 +3,7 @@ x-app-env: &app-env
   SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
   SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
   SOUNDCLOUD_CLIENT_ID: ${SOUNDCLOUD_CLIENT_ID:-}
+  UPSTREAM_SEARCH_PER_SECOND: ${UPSTREAM_SEARCH_PER_SECOND:-100}
   REDIS_URL: redis://redis:6379/0
   DATABASE_URL: postgresql+asyncpg://music:music@postgres:5432/music
   DATABASE_SYNC_URL: postgresql+psycopg://music:music@postgres:5432/music

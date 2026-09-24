@@ -3,6 +3,7 @@ from prometheus_client import Counter, Histogram, start_http_server
 SEARCH_REQUESTS = Counter(
     "music_search_requests_total", "search requests handled by the bot", ["outcome"]
 )
+SEARCH_CACHE = Counter("music_search_cache_total", "shared search cache lookups", ["outcome"])
 SEARCH_LATENCY = Histogram(
     "music_search_seconds",
     "time to search configured sources",

@@ -1,12 +1,15 @@
 import secrets
 from collections.abc import Awaitable
+from hashlib import sha256
 from typing import Any, cast
 
 import orjson
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from redis.asyncio import Redis
 
 from music_bot.models import Track
+
+_TRACKS_ADAPTER = TypeAdapter(list[Track])
 
 
 class SearchSession(BaseModel):
@@ -42,6 +45,33 @@ class ResultStore:
         if session.user_id != user_id or index >= len(session.tracks):
             return None
         return session.tracks[index]
+
+
+class SearchCache:
+    def __init__(self, redis: Redis, ttl_seconds: int = 60) -> None:
+        self._redis = redis
+        self._ttl_seconds = ttl_seconds
+
+    @staticmethod
+    def _key(query: str, limit: int) -> str:
+        digest = sha256(query.casefold().encode()).hexdigest()
+        return f"search:v1:{limit}:{digest}"
+
+    async def get(self, query: str, limit: int) -> list[Track] | None:
+        data: Any = await self._redis.get(self._key(query, limit))
+        if data is None:
+            return None
+        try:
+            return _TRACKS_ADAPTER.validate_python(orjson.loads(data))
+        except ValidationError, orjson.JSONDecodeError:
+            return None
+
+    async def set(self, query: str, limit: int, tracks: list[Track]) -> None:
+        await self._redis.set(
+            self._key(query, limit),
+            orjson.dumps([track.model_dump(mode="json") for track in tracks]),
+            ex=self._ttl_seconds,
+        )
 
 
 _TOKEN_BUCKET = """
@@ -99,6 +129,19 @@ class RateLimiter:
                 f"rate:callback:{user_id}",
                 10,
                 10_000,
+            ),
+        )
+        return allowed == 1
+
+    async def allow_upstream_search(self, per_second: int) -> bool:
+        allowed = await cast(
+            Awaitable[int],
+            self._redis.eval(
+                _TOKEN_BUCKET,
+                1,
+                "rate:upstream:global",
+                per_second,
+                1_000,
             ),
         )
         return allowed == 1

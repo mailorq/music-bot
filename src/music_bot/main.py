@@ -23,6 +23,7 @@ from music_bot.logging_config import configure_logging
 from music_bot.metrics import (
     CALLBACK_REQUESTS,
     DOWNLOAD_ENQUEUE,
+    SEARCH_CACHE,
     SEARCH_LATENCY,
     SEARCH_REQUESTS,
     start_metrics,
@@ -36,7 +37,7 @@ from music_bot.providers import (
 )
 from music_bot.queue import create_celery
 from music_bot.search import SearchService
-from music_bot.state import RateLimiter, ResultStore
+from music_bot.state import RateLimiter, ResultStore, SearchCache
 from music_bot.views import search_results_view, track_detail_view
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ class MusicBot:
         self.dispatcher = Dispatcher()
         self.redis = Redis.from_url(settings.redis_url)
         self.results = ResultStore(self.redis)
+        self.cache = SearchCache(self.redis)
         self.limiter = RateLimiter(self.redis)
         self.sessions, self.engine = create_async_sessions(settings.database_url)
         self.celery = create_celery(settings.rabbitmq_url)
@@ -97,11 +99,24 @@ class MusicBot:
                 SEARCH_REQUESTS.labels("rate_limited").inc()
                 await message.answer("слишком много запросов. попробуй немного позже")
                 return
-            started = monotonic()
-            try:
-                tracks = await self.search.search(query, self.settings.max_search_results)
-            finally:
-                SEARCH_LATENCY.observe(monotonic() - started)
+            tracks = await self.cache.get(query, self.settings.max_search_results)
+            if tracks is None:
+                SEARCH_CACHE.labels("miss").inc()
+                if not await self.limiter.allow_upstream_search(
+                    self.settings.upstream_search_per_second
+                ):
+                    SEARCH_REQUESTS.labels("upstream_limited").inc()
+                    await message.answer("поиск загружен. попробуй немного позже")
+                    return
+                started = monotonic()
+                try:
+                    tracks = await self.search.search(query, self.settings.max_search_results)
+                finally:
+                    SEARCH_LATENCY.observe(monotonic() - started)
+                if tracks:
+                    await self.cache.set(query, self.settings.max_search_results, tracks)
+            else:
+                SEARCH_CACHE.labels("hit").inc()
             if not tracks:
                 SEARCH_REQUESTS.labels("empty").inc()
                 await message.answer("ничего не найдено или источники временно недоступны")

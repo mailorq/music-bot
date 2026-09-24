@@ -4,7 +4,7 @@ import pytest
 from redis.asyncio import Redis
 
 from music_bot.models import Provider, Track
-from music_bot.state import ResultStore
+from music_bot.state import ResultStore, SearchCache
 from music_bot.views import search_results_view, track_detail_view
 
 
@@ -41,6 +41,26 @@ async def test_result_session_is_bound_to_user_and_index() -> None:
     assert await store.get(token, 0, 43) is None
     assert await store.get(token, 1, 42) is None
     assert await store.get("missing-token", 0, 42) is None
+
+
+@pytest.mark.asyncio
+async def test_search_cache_shares_normalized_query_without_storing_raw_text() -> None:
+    redis = MemoryRedis()
+    cache = SearchCache(cast(Redis, redis), ttl_seconds=60)
+    track = Track(
+        provider=Provider.SPOTIFY,
+        provider_id="sample",
+        title="Wonderwall",
+        artist="Oasis",
+        url="https://open.spotify.com/track/sample",
+    )
+
+    await cache.set("Oasis Wonderwall", 5, [track])
+
+    assert await cache.get("oasis wonderwall", 5) == [track]
+    assert await cache.get("oasis wonderwall", 10) is None
+    assert redis.ttl == 60
+    assert "Oasis" not in next(iter(redis.values))
 
 
 def test_search_result_view_escapes_provider_text() -> None:
