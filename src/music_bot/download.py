@@ -8,19 +8,11 @@ from rapidfuzz import fuzz
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
-from music_bot.models import Provider, Track
+from music_bot.models import ARTWORK_HOSTS, Provider, Track
 
 _MAX_SOURCE_BYTES = 100 * 1024 * 1024
 _MAX_AUDIO_SECONDS = 15 * 60
 _MAX_ARTWORK_BYTES = 2 * 1024 * 1024
-_ARTWORK_HOSTS = {
-    "i.scdn.co",
-    "lh3.googleusercontent.com",
-    "i1.sndcdn.com",
-    "i2.sndcdn.com",
-    "i3.sndcdn.com",
-    "i4.sndcdn.com",
-}
 
 
 class DownloadError(Exception):
@@ -45,6 +37,8 @@ class Mp3Downloader:
             "retries": 2,
             "fragment_retries": 2,
             "max_filesize": _MAX_SOURCE_BYTES,
+            "concurrent_fragment_downloads": 1,
+            "progress_hooks": [self._enforce_source_size],
             "cachedir": False,
             "restrictfilenames": True,
         }
@@ -170,11 +164,17 @@ class Mp3Downloader:
             raise DownloadError("invalid audio source")
         return webpage_url
 
+    @staticmethod
+    def _enforce_source_size(progress: dict[str, Any]) -> None:
+        downloaded = progress.get("downloaded_bytes")
+        if isinstance(downloaded, int) and downloaded > _MAX_SOURCE_BYTES:
+            raise DownloadError("source file exceeds size limit")
+
     def _download_artwork(self, url: str | None, directory: Path) -> Path | None:
         if url is None:
             return None
         parsed = urlparse(url)
-        if parsed.scheme != "https" or parsed.hostname not in _ARTWORK_HOSTS:
+        if parsed.scheme != "https" or parsed.hostname not in ARTWORK_HOSTS:
             return None
         destination = directory / "artwork"
         try:

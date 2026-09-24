@@ -109,3 +109,29 @@ def test_spotify_source_requires_matching_title(monkeypatch: pytest.MonkeyPatch)
 
     with pytest.raises(download.DownloadError, match="matching"):
         download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
+
+
+def test_download_stops_oversized_stream_without_content_length(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            self.options = options
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+            if download:
+                self.options["progress_hooks"][0](
+                    {"status": "downloading", "downloaded_bytes": 101 * 1024 * 1024}
+                )
+            return {"webpage_url": url, "duration": 259}
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+
+    with pytest.raises(download.DownloadError, match="size limit"):
+        download.Mp3Downloader().download(_track(), tmp_path)

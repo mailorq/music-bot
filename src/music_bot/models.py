@@ -4,6 +4,19 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+ARTWORK_HOSTS = frozenset(
+    {
+        "i.scdn.co",
+        "lh3.googleusercontent.com",
+        "i.ytimg.com",
+        "yt3.ggpht.com",
+        "i1.sndcdn.com",
+        "i2.sndcdn.com",
+        "i3.sndcdn.com",
+        "i4.sndcdn.com",
+    }
+)
+
 
 class Provider(StrEnum):
     YOUTUBE_MUSIC = "youtube_music"
@@ -42,9 +55,19 @@ class Track(BaseModel):
     provider_id: str = Field(min_length=1, max_length=128)
     title: str = Field(min_length=1, max_length=250)
     artist: str = Field(min_length=1, max_length=250)
-    url: str
+    url: str = Field(max_length=2048)
     artwork_url: str | None = None
     duration_seconds: int | None = Field(default=None, ge=0)
+
+    @field_validator("artwork_url")
+    @classmethod
+    def validate_artwork(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlparse(value)
+        if len(value) > 2048 or parsed.scheme != "https" or parsed.hostname not in ARTWORK_HOSTS:
+            return None
+        return value
 
     @model_validator(mode="after")
     def validate_urls(self) -> Track:
@@ -56,6 +79,4 @@ class Track(BaseModel):
         }
         if urlparse(self.url).scheme != "https" or host not in expected_hosts[self.provider]:
             raise ValueError("invalid track url")
-        if self.artwork_url is not None and urlparse(self.artwork_url).scheme != "https":
-            raise ValueError("invalid artwork url")
         return self

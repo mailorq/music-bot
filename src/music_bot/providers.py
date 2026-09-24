@@ -140,6 +140,8 @@ class SoundcloudProvider:
 
     def __init__(self, client_id: str) -> None:
         self._client = SoundCloud(client_id=client_id)
+        # soundcloud-v2 exposes no timeout setting and its curl session defaults to 30 seconds
+        self._client._session.timeout = 3
 
     def search(self, query: str, limit: int) -> list[Track]:
         tracks: list[Track] = []

@@ -32,6 +32,19 @@ def test_track_rejects_wrong_provider_host() -> None:
         )
 
 
+def test_track_discards_untrusted_artwork_url() -> None:
+    track = Track(
+        provider=Provider.SPOTIFY,
+        provider_id="abc",
+        title="title",
+        artist="artist",
+        url="https://open.spotify.com/track/abc",
+        artwork_url="https://example.com/art.jpg",
+    )
+
+    assert track.artwork_url is None
+
+
 def test_youtube_provider_parses_song() -> None:
     class Client:
         def search(self, query: str, filter: str, limit: int) -> list[dict[str, object]]:

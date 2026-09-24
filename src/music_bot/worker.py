@@ -17,10 +17,12 @@ from music_bot.db import (
     finish_download,
 )
 from music_bot.download import Mp3Downloader
+from music_bot.logging_config import configure_logging
 from music_bot.models import Track
 from music_bot.queue import create_celery
 
 logger = logging.getLogger(__name__)
+configure_logging()
 settings = Settings()
 celery_app = create_celery(settings.rabbitmq_url)
 celery_app.conf.beat_schedule = {
@@ -83,16 +85,17 @@ def run_download(job_id: str) -> None:
         with TemporaryDirectory(prefix="music-bot-") as directory:
             path = Mp3Downloader().download(track, Path(directory))
             file_id = _send_audio(job.chat_id, track, path)
-        with sessions() as session:
-            finish_download(session, parsed_id, file_id)
     except Exception as error:
         logger.error(
             "download job failed",
             extra={"job_id": job_id, "error_type": type(error).__name__},
         )
         with sessions() as session:
-            fail_download(session, parsed_id, type(error).__name__[:64])
+            fail_download(session, parsed_id, job.attempts, type(error).__name__[:64])
         _notify_failure(job.chat_id)
+        return
+    with sessions() as session:
+        finish_download(session, parsed_id, job.attempts, file_id)
 
 
 def recover_downloads() -> None:

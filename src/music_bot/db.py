@@ -21,7 +21,10 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
+from music_bot.config import DOWNLOAD_TASK_TIME_LIMIT_SECONDS
 from music_bot.models import Track
+
+_DOWNLOAD_LEASE_SECONDS = DOWNLOAD_TASK_TIME_LIMIT_SECONDS + 120
 
 
 class Base(DeclarativeBase):
@@ -113,16 +116,16 @@ def claim_download(session: Session, job_id: uuid.UUID) -> DownloadJob | None:
             return None
         job.status = "processing"
         job.attempts += 1
-        job.lease_until = now + timedelta(minutes=5)
+        job.lease_until = now + timedelta(seconds=_DOWNLOAD_LEASE_SECONDS)
         job.updated_at = now
     return job
 
 
-def finish_download(session: Session, job_id: uuid.UUID, file_id: str) -> None:
+def finish_download(session: Session, job_id: uuid.UUID, attempt: int, file_id: str) -> None:
     with session.begin():
         job = session.get(DownloadJob, job_id, with_for_update=True)
-        if job is None:
-            raise RuntimeError("download job disappeared")
+        if job is None or job.status != "processing" or job.attempts != attempt:
+            raise RuntimeError("download claim expired")
         job.status = "sent"
         job.file_id = file_id
         job.error_code = None
@@ -130,10 +133,10 @@ def finish_download(session: Session, job_id: uuid.UUID, file_id: str) -> None:
         job.updated_at = datetime.now(UTC)
 
 
-def fail_download(session: Session, job_id: uuid.UUID, code: str) -> None:
+def fail_download(session: Session, job_id: uuid.UUID, attempt: int, code: str) -> None:
     with session.begin():
         job = session.get(DownloadJob, job_id, with_for_update=True)
-        if job is None or job.status == "sent":
+        if job is None or job.status != "processing" or job.attempts != attempt:
             return
         job.status = "failed"
         job.error_code = code
