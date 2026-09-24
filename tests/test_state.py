@@ -5,7 +5,7 @@ from redis.asyncio import Redis
 
 from music_bot.models import Provider, Track
 from music_bot.state import ResultStore
-from music_bot.views import search_results_view
+from music_bot.views import search_results_view, track_detail_view
 
 
 class MemoryRedis:
@@ -58,3 +58,19 @@ def test_search_result_view_escapes_provider_text() -> None:
     assert "a &amp; b" in text
     assert "<song>" not in text
     assert markup.inline_keyboard[0][0].callback_data == "view:abcdefghijkl:0"
+
+
+def test_track_detail_exposes_link_and_download_action() -> None:
+    track = Track(
+        provider=Provider.SPOTIFY,
+        provider_id="sample",
+        title="Wonderwall",
+        artist="Oasis",
+        url="https://open.spotify.com/track/sample",
+    )
+
+    text, markup = track_detail_view(track, "abcdefghijkl", 2)
+
+    assert "youtube" in text
+    assert markup.inline_keyboard[0][0].url == track.url
+    assert markup.inline_keyboard[1][0].callback_data == "download:abcdefghijkl:2"

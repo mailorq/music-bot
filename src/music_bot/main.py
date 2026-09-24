@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import logging
 import re
 
@@ -9,24 +10,28 @@ from aiogram.filters import CommandStart
 from aiogram.types import CallbackQuery, Message
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from aiohttp import web
+from kombu.exceptions import OperationalError
 from pydantic import ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
 from music_bot.config import Settings
-from music_bot.models import SearchQuery
+from music_bot.db import create_async_sessions, enqueue_download
+from music_bot.models import SearchQuery, Track
 from music_bot.providers import (
     SearchProvider,
     SoundcloudProvider,
     SpotifyProvider,
     YoutubeMusicProvider,
 )
+from music_bot.queue import create_celery
 from music_bot.search import SearchService
 from music_bot.state import RateLimiter, ResultStore
 from music_bot.views import search_results_view, track_detail_view
 
 logger = logging.getLogger(__name__)
-_VIEW_CALLBACK = re.compile(r"^view:([A-Za-z0-9_-]{12}):([0-9])$")
+_RESULT_CALLBACK = re.compile(r"^(view|download):([A-Za-z0-9_-]{12}):([0-9])$")
 
 
 class MusicBot:
@@ -40,6 +45,9 @@ class MusicBot:
         self.redis = Redis.from_url(settings.redis_url)
         self.results = ResultStore(self.redis)
         self.limiter = RateLimiter(self.redis)
+        self.sessions, self.engine = create_async_sessions(settings.database_url)
+        self.celery = create_celery(settings.rabbitmq_url)
+        self._enqueue_slots = asyncio.Semaphore(8)
 
         providers: list[SearchProvider] = [YoutubeMusicProvider()]
         if settings.soundcloud_client_id is not None:
@@ -93,7 +101,7 @@ class MusicBot:
         if callback.data is None or callback.message is None:
             await callback.answer("результат недоступен")
             return
-        match = _VIEW_CALLBACK.fullmatch(callback.data)
+        match = _RESULT_CALLBACK.fullmatch(callback.data)
         if match is None:
             await callback.answer("неизвестное действие")
             return
@@ -102,7 +110,7 @@ class MusicBot:
                 await callback.answer("слишком часто", show_alert=True)
                 return
             track = await self.results.get(
-                match.group(1), int(match.group(2)), callback.from_user.id
+                match.group(2), int(match.group(3)), callback.from_user.id
             )
         except RedisError:
             await callback.answer("результат временно недоступен", show_alert=True)
@@ -110,10 +118,19 @@ class MusicBot:
         if track is None:
             await callback.answer("результат устарел. повтори поиск", show_alert=True)
             return
-        await callback.answer()
+        await callback.answer("готовлю mp3" if match.group(1) == "download" else None)
         if not isinstance(callback.message, Message):
             return
-        caption, markup = track_detail_view(track)
+        if match.group(1) == "download":
+            await self._schedule_download(
+                callback.message,
+                callback.from_user.id,
+                match.group(2),
+                int(match.group(3)),
+                track,
+            )
+            return
+        caption, markup = track_detail_view(track, match.group(2), int(match.group(3)))
         if track.artwork_url is not None:
             try:
                 await callback.message.answer_photo(
@@ -126,6 +143,26 @@ class MusicBot:
                 logger.warning("artwork send failed", extra={"error_type": type(error).__name__})
         await callback.message.answer(caption, reply_markup=markup)
 
+    async def _schedule_download(
+        self, message: Message, user_id: int, token: str, index: int, track: Track
+    ) -> None:
+        request_key = hashlib.sha256(f"{user_id}:{token}:{index}".encode()).hexdigest()
+        try:
+            await asyncio.wait_for(self._enqueue_slots.acquire(), timeout=0.1)
+        except TimeoutError:
+            await message.answer("очередь загрузки занята. попробуй позже")
+            return
+        try:
+            job_id = await enqueue_download(
+                self.sessions, request_key, user_id, message.chat.id, track
+            )
+            await asyncio.to_thread(self.celery.send_task, "music_bot.download", args=[str(job_id)])
+        except (SQLAlchemyError, OperationalError, OSError) as error:
+            logger.error("download enqueue failed", extra={"error_type": type(error).__name__})
+            await message.answer("очередь загрузки временно недоступна")
+        finally:
+            self._enqueue_slots.release()
+
     async def run_polling(self) -> None:
         try:
             await self.dispatcher.start_polling(
@@ -135,6 +172,7 @@ class MusicBot:
             )
         finally:
             await self.redis.aclose()
+            await self.engine.dispose()
 
     def run_webhook(self) -> None:
         if self.settings.webhook_base_url is None or self.settings.webhook_secret is None:
@@ -160,6 +198,7 @@ class MusicBot:
 
         async def close_redis(_: web.Application) -> None:
             await self.redis.aclose()
+            await self.engine.dispose()
 
         app.on_startup.append(configure_webhook)
         app.on_cleanup.append(close_redis)

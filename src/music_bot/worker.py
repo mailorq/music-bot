@@ -1,0 +1,124 @@
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import httpx
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import and_, or_, select
+
+from music_bot.config import Settings
+from music_bot.db import (
+    DownloadJob,
+    claim_download,
+    create_sync_sessions,
+    fail_download,
+    finish_download,
+)
+from music_bot.download import Mp3Downloader
+from music_bot.models import Track
+from music_bot.queue import create_celery
+
+logger = logging.getLogger(__name__)
+settings = Settings()
+celery_app = create_celery(settings.rabbitmq_url)
+celery_app.conf.beat_schedule = {
+    "recover-downloads": {
+        "task": "music_bot.recover_downloads",
+        "schedule": 60.0,
+    }
+}
+sessions = create_sync_sessions(settings.database_sync_url)
+
+
+class _TelegramAudio(BaseModel):
+    file_id: str
+
+
+class _TelegramMessage(BaseModel):
+    audio: _TelegramAudio
+
+
+class _TelegramResponse(BaseModel):
+    ok: bool
+    result: _TelegramMessage
+
+
+def _send_audio(chat_id: int, track: Track, path: Path) -> str:
+    url = f"https://api.telegram.org/bot{settings.bot_token.get_secret_value()}/sendAudio"
+    with httpx.Client(timeout=120) as client, path.open("rb") as audio:
+        response = client.post(
+            url,
+            data={"chat_id": str(chat_id), "title": track.title, "performer": track.artist},
+            files={"audio": ("track.mp3", audio, "audio/mpeg")},
+        )
+    response.raise_for_status()
+    try:
+        parsed = _TelegramResponse.model_validate(response.json())
+    except (ValidationError, ValueError) as error:
+        raise RuntimeError("invalid telegram response") from error
+    if not parsed.ok:
+        raise RuntimeError("telegram rejected audio")
+    return parsed.result.audio.file_id
+
+
+def _notify_failure(chat_id: int) -> None:
+    url = f"https://api.telegram.org/bot{settings.bot_token.get_secret_value()}/sendMessage"
+    try:
+        with httpx.Client(timeout=10) as client:
+            client.post(url, data={"chat_id": str(chat_id), "text": "не удалось подготовить mp3"})
+    except httpx.HTTPError:
+        logger.warning("download failure notification failed")
+
+
+def run_download(job_id: str) -> None:
+    parsed_id = uuid.UUID(job_id)
+    with sessions() as session:
+        job = claim_download(session, parsed_id)
+    if job is None:
+        return
+    try:
+        track = Track.model_validate(job.track_data)
+        with TemporaryDirectory(prefix="music-bot-") as directory:
+            path = Mp3Downloader().download(track, Path(directory))
+            file_id = _send_audio(job.chat_id, track, path)
+        with sessions() as session:
+            finish_download(session, parsed_id, file_id)
+    except Exception as error:
+        logger.error(
+            "download job failed",
+            extra={"job_id": job_id, "error_type": type(error).__name__},
+        )
+        with sessions() as session:
+            fail_download(session, parsed_id, type(error).__name__[:64])
+        _notify_failure(job.chat_id)
+
+
+def recover_downloads() -> None:
+    now = datetime.now(UTC)
+    stale_pending = now - timedelta(seconds=30)
+    with sessions() as session:
+        ids = session.scalars(
+            select(DownloadJob.id)
+            .where(
+                or_(
+                    and_(
+                        DownloadJob.status == "pending",
+                        DownloadJob.created_at < stale_pending,
+                    ),
+                    and_(
+                        DownloadJob.status == "processing",
+                        DownloadJob.lease_until < now,
+                    ),
+                )
+            )
+            .order_by(DownloadJob.created_at)
+            .limit(100)
+        ).all()
+    for job_id in ids:
+        celery_app.send_task("music_bot.download", args=[str(job_id)])
+
+
+celery_app.task(name="music_bot.download")(run_download)
+celery_app.task(name="music_bot.recover_downloads")(recover_downloads)

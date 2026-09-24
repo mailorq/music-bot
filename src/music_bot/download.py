@@ -92,6 +92,8 @@ class Mp3Downloader:
             [
                 "-c:a",
                 "libmp3lame",
+                "-threads",
+                "2",
                 "-b:a",
                 "192k",
                 "-t",

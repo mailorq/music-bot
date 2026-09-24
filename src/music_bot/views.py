@@ -23,7 +23,7 @@ def search_results_view(tracks: list[Track], token: str) -> tuple[str, InlineKey
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def track_detail_view(track: Track) -> tuple[str, InlineKeyboardMarkup]:
+def track_detail_view(track: Track, token: str, index: int) -> tuple[str, InlineKeyboardMarkup]:
     title = escape(track.title[:120])
     artist = escape(track.artist[:120])
     duration = (
@@ -32,7 +32,12 @@ def track_detail_view(track: Track) -> tuple[str, InlineKeyboardMarkup]:
         else ""
     )
     caption = f"<b>{title}</b>\n{artist}\nисточник: {track.provider.value}{duration}"
+    if track.provider.value == "spotify":
+        caption += "\nmp3 будет найден по названию на youtube"
     markup = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="открыть трек", url=track.url)]]
+        inline_keyboard=[
+            [InlineKeyboardButton(text="открыть трек", url=track.url)],
+            [InlineKeyboardButton(text="скачать mp3", callback_data=f"download:{token}:{index}")],
+        ]
     )
     return caption, markup
