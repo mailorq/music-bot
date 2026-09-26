@@ -17,6 +17,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -35,6 +36,10 @@ _TERMINAL_RETENTION = timedelta(days=7)
 
 
 class DownloadQueueFull(Exception):
+    pass
+
+
+class DownloadAdmissionNotStarted(Exception):
     pass
 
 
@@ -126,19 +131,24 @@ async def enqueue_download(
         .returning(DownloadJob.id)
     )
     async with sessions.begin() as session:
-        await session.execute(text("select pg_advisory_xact_lock(739125091)"))
-        existing = await session.scalar(
-            select(DownloadJob).where(DownloadJob.request_key == request_key)
-        )
-        if existing is not None:
-            return EnqueuedDownload(existing.id, existing.status, False)
-        active = DownloadJob.status.in_(("pending", "processing"))
-        total = await session.scalar(select(func.count()).select_from(DownloadJob).where(active))
-        user_total = await session.scalar(
-            select(func.count())
-            .select_from(DownloadJob)
-            .where(active, DownloadJob.user_id == user_id)
-        )
+        try:
+            await session.execute(text("select pg_advisory_xact_lock(739125091)"))
+            existing = await session.scalar(
+                select(DownloadJob).where(DownloadJob.request_key == request_key)
+            )
+            if existing is not None:
+                return EnqueuedDownload(existing.id, existing.status, False)
+            active = DownloadJob.status.in_(("pending", "processing"))
+            total = await session.scalar(
+                select(func.count()).select_from(DownloadJob).where(active)
+            )
+            user_total = await session.scalar(
+                select(func.count())
+                .select_from(DownloadJob)
+                .where(active, DownloadJob.user_id == user_id)
+            )
+        except SQLAlchemyError as error:
+            raise DownloadAdmissionNotStarted from error
         if (total or 0) >= _MAX_ACTIVE_DOWNLOADS or (user_total or 0) >= _MAX_USER_ACTIVE_DOWNLOADS:
             raise DownloadQueueFull("download queue is full")
         inserted = await session.scalar(statement)

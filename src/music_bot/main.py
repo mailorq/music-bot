@@ -23,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from music_bot.config import Settings
 from music_bot.db import (
+    DownloadAdmissionNotStarted,
     DownloadQueueFull,
     create_async_sessions,
     enqueue_download,
@@ -322,7 +323,7 @@ class MusicBot:
                 reserved = False
                 await message.answer("задание принято. mp3 придет после обработки")
             else:
-                await self.limiter.release_download(user_id, request_key)
+                await self._refund_download(user_id, request_key)
                 reserved = False
                 await message.answer(
                     "загрузка не удалась. повтори поиск"
@@ -331,21 +332,30 @@ class MusicBot:
                 )
         except DownloadQueueFull:
             if reserved:
-                try:
-                    await self.limiter.release_download(user_id, request_key)
-                except RedisError:
-                    logger.error("download reservation release failed")
+                await self._refund_download(user_id, request_key)
             DOWNLOAD_ENQUEUE.labels("full").inc()
             await message.answer("очередь загрузки занята. попробуй позже")
+        except DownloadAdmissionNotStarted:
+            if reserved:
+                await self._refund_download(user_id, request_key)
+            DOWNLOAD_ENQUEUE.labels("error").inc()
+            await message.answer("очередь загрузки временно недоступна")
         except RedisError:
             DOWNLOAD_ENQUEUE.labels("redis_error").inc()
             await message.answer("очередь загрузки временно недоступна")
         except (SQLAlchemyError, OSError, TimeoutError) as error:
+            # commit outcome may be unknown; the reservation expires after 300 seconds
             DOWNLOAD_ENQUEUE.labels("error").inc()
             logger.error("download enqueue failed", extra={"error_type": type(error).__name__})
             await message.answer("очередь загрузки временно недоступна")
         finally:
             self._enqueue_slots.release()
+
+    async def _refund_download(self, user_id: int, request_key: str) -> None:
+        try:
+            await self.limiter.release_download(user_id, request_key)
+        except RedisError:
+            logger.error("download reservation release failed")
 
     async def run_polling(self) -> None:
         try:

@@ -27,16 +27,6 @@ class ResultStore:
         self._redis = redis
         self._ttl_seconds = ttl_seconds
 
-    async def save(self, user_id: int, tracks: list[Track]) -> str:
-        token = secrets.token_urlsafe(9)
-        session = SearchSession(user_id=user_id, tracks=tracks)
-        await self._redis.set(
-            f"result:{token}",
-            orjson.dumps(session.model_dump(mode="json")),
-            ex=self._ttl_seconds,
-        )
-        return token
-
     async def save_message(
         self, user_id: int, chat_id: int, message_id: int, tracks: list[Track], secret: str
     ) -> tuple[str, list[Track]]:
@@ -291,7 +281,7 @@ class RateLimiter:
     async def allow_itunes_search(self) -> bool:
         allowed = await cast(
             Awaitable[int],
-            self._redis.eval(_TOKEN_BUCKET, 1, "rate:itunes:global", 15, 60_000),
+            self._redis.eval(_TOKEN_BUCKET, 1, "rate:itunes:global", 1, 4_000),
         )
         return allowed == 1
 

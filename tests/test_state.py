@@ -73,7 +73,7 @@ async def test_result_session_is_bound_to_user_and_index() -> None:
         url="https://music.youtube.com/watch?v=ZrOKjDZOtkA",
     )
 
-    token = await store.save(42, [track])
+    token, _ = await store.save_message(42, 42, 100, [track], "secret")
 
     assert len(token) == 12
     assert redis.ttl == 60

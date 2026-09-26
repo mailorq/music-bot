@@ -6,7 +6,7 @@ import pytest
 from redis.exceptions import RedisError
 
 from music_bot import main
-from music_bot.db import DownloadQueueFull, EnqueuedDownload
+from music_bot.db import DownloadAdmissionNotStarted, DownloadQueueFull, EnqueuedDownload
 from music_bot.models import Provider, Track
 
 
@@ -154,3 +154,36 @@ async def test_queue_full_releases_download_reservation(monkeypatch: pytest.Monk
 
     assert limiter.released
     assert message.replies == ["очередь загрузки занята. попробуй позже"]
+
+
+@pytest.mark.asyncio
+async def test_preinsert_database_failure_refunds_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = main.MusicBot.__new__(main.MusicBot)
+    app.sessions = object()
+    app._enqueue_slots = asyncio.Semaphore(1)
+
+    async def missing_status(*args: object) -> None:
+        return None
+
+    async def unavailable(*args: object) -> None:
+        raise DownloadAdmissionNotStarted
+
+    class Limiter:
+        def __init__(self) -> None:
+            self.released = False
+
+        async def reserve_download(self, user_id: int, request_key: str) -> int:
+            return 1
+
+        async def release_download(self, user_id: int, request_key: str) -> None:
+            self.released = True
+
+    limiter = Limiter()
+    app.limiter = limiter
+    monkeypatch.setattr(main, "get_download_status", missing_status)
+    monkeypatch.setattr(main, "enqueue_download", unavailable)
+    message = FakeMessage()
+    await app._schedule_download(message, 42, "abcdefghijkl", 0, _track())
+
+    assert limiter.released
+    assert message.replies == ["очередь загрузки временно недоступна"]
