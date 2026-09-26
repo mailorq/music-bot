@@ -132,6 +132,36 @@ async def test_user_backlog_limit_and_retryable_failure() -> None:
         sync_sessions.kw["bind"].dispose()
 
 
+async def test_exhausted_processing_lease_transitions_once() -> None:
+    async_sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
+    sync_sessions = create_sync_sessions(os.environ["TEST_DATABASE_SYNC_URL"])
+    key = uuid.uuid4().hex
+    try:
+        job = await enqueue_download(async_sessions, key, 777, 777, _track())
+        async with async_sessions.begin() as session:
+            await session.execute(
+                update(DownloadJob)
+                .where(DownloadJob.id == job.id)
+                .values(
+                    status="processing",
+                    attempts=3,
+                    lease_until=datetime.now(UTC) - timedelta(seconds=1),
+                )
+            )
+        with sync_sessions() as session:
+            exhausted = claim_download(session, job.id)
+        assert exhausted is not None
+        assert exhausted.status == "failed"
+        assert exhausted.error_code == "attempt_limit"
+        with sync_sessions() as session:
+            assert claim_download(session, job.id) is None
+    finally:
+        async with async_sessions.begin() as session:
+            await session.execute(delete(DownloadJob).where(DownloadJob.request_key == key))
+        await engine.dispose()
+        sync_sessions.kw["bind"].dispose()
+
+
 async def test_purge_only_expired_terminal_jobs() -> None:
     async_sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
     sync_sessions = create_sync_sessions(os.environ["TEST_DATABASE_SYNC_URL"])

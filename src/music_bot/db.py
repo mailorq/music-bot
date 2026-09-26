@@ -87,7 +87,14 @@ def create_async_sessions(url: str) -> tuple[async_sessionmaker[AsyncSession], A
 
 
 def create_sync_sessions(url: str) -> sessionmaker[Session]:
-    engine = create_engine(url, pool_pre_ping=True, pool_size=4, max_overflow=4)
+    engine = create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=4,
+        max_overflow=4,
+        pool_timeout=1,
+        connect_args={"connect_timeout": 3, "options": "-c statement_timeout=3000"},
+    )
     return sessionmaker(engine, expire_on_commit=False)
 
 
@@ -155,7 +162,7 @@ def claim_download(session: Session, job_id: uuid.UUID) -> DownloadJob | None:
             job.error_code = "attempt_limit"
             job.lease_until = None
             job.updated_at = now
-            return None
+            return job
         job.status = "processing"
         job.attempts += 1
         job.lease_until = now + timedelta(seconds=_DOWNLOAD_LEASE_SECONDS)

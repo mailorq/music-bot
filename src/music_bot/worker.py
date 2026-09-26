@@ -117,6 +117,9 @@ def run_download(job_id: str) -> None:
         job = claim_download(session, parsed_id)
     if job is None:
         return
+    if job.status == "failed":
+        _notify_failure(job.chat_id)
+        return
     try:
         track = Track.model_validate_json(orjson.dumps(job.track_data))
         with TemporaryDirectory(prefix="music-bot-") as directory:

@@ -1,9 +1,13 @@
 import importlib
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
+from music_bot.db import DownloadJob
 from music_bot.models import Provider, Track
 
 
@@ -92,3 +96,36 @@ def test_telegram_429_schedules_bounded_retry(
     with pytest.raises(worker.RetryableDeliveryError) as error:
         worker._send_audio(42, track, audio_path)
     assert error.value.delay_seconds == 300
+
+
+def test_exhausted_claim_notifies_without_media_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = importlib.import_module("music_bot.worker")
+    now = datetime.now(UTC)
+    job_id = uuid.uuid4()
+    job = DownloadJob(
+        id=job_id,
+        request_key="key",
+        user_id=42,
+        chat_id=42,
+        track_data={},
+        status="failed",
+        attempts=3,
+        error_code="attempt_limit",
+        available_at=now,
+        next_dispatch_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    claim = MagicMock(return_value=job)
+    notify = MagicMock()
+    download = MagicMock()
+    monkeypatch.setattr(worker, "sessions", MagicMock())
+    monkeypatch.setattr(worker, "claim_download", claim)
+    monkeypatch.setattr(worker, "_notify_failure", notify)
+    monkeypatch.setattr(worker.Mp3Downloader, "download", download)
+
+    worker.run_download(str(job_id))
+
+    claim.assert_called_once()
+    notify.assert_called_once_with(42)
+    download.assert_not_called()
