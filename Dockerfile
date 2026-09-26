@@ -17,7 +17,7 @@ RUN apt-get update \
     && deno --version \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 app \
-    && mkdir -p /var/log/music-bot \
+    && mkdir -p /var/log/music-bot /loadtest \
     && chown app:app /var/log/music-bot
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv

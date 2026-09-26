@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from time import monotonic
+from typing import cast
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -15,6 +16,7 @@ from aiohttp import web
 from pydantic import ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy import text as sql_text
 from sqlalchemy.exc import SQLAlchemyError
 
 from music_bot.config import Settings
@@ -324,6 +326,18 @@ class MusicBot:
                 slots.release()
 
         app = web.Application(client_max_size=64 * 1024, middlewares=[admit])
+
+        async def readiness(_: web.Request) -> web.Response:
+            try:
+                await cast(Awaitable[bool], self.redis.ping())
+                await cast(Awaitable[bool], self.cache_redis.ping())
+                async with self.engine.connect() as connection:
+                    await connection.execute(sql_text("select 1"))
+            except RedisError, SQLAlchemyError:
+                raise web.HTTPServiceUnavailable() from None
+            return web.Response(text="ok")
+
+        app.router.add_get("/health", readiness)
         secret = self.settings.webhook_secret.get_secret_value()
         handler = SimpleRequestHandler(
             dispatcher=self.dispatcher,

@@ -21,9 +21,9 @@ jobs:
           version: "0.12.18"
           python-version: "3.14"
           enable-cache: true
-      - run: uv sync --locked --extra dev
-      - run: uv run ruff check src tests migrations
-      - run: uv run ruff format --check src tests migrations
+      - run: uv sync --locked --extra dev --extra loadtest
+      - run: uv run ruff check src tests migrations loadtest
+      - run: uv run ruff format --check src tests migrations loadtest
       - run: uv run mypy
       - run: uv run pytest -q -m "not integration"
       - run: BOT_TOKEN=123456:testtoken uv run alembic upgrade head --sql > /dev/null
@@ -123,3 +123,30 @@ jobs:
       - run: uv sync --locked --extra dev
       - run: uv run alembic upgrade head
       - run: uv run pytest -q -m integration
+
+  loadtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BOT_TOKEN: 123456:testtoken
+      POSTGRES_PASSWORD: test-postgres
+      RABBITMQ_PASSWORD: test-rabbit
+      REDIS_RATE_PASSWORD: test-rate
+      REDIS_CACHE_PASSWORD: test-cache
+      GRAFANA_ADMIN_PASSWORD: test-grafana
+      LOAD_USERS: 10
+      LOAD_SPAWN_RATE: 5
+      LOAD_RUN_TIME: 20s
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest config --quiet
+          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest config --format json | python3 -c 'import json,sys; assert "outbound" not in json.load(sys.stdin)["services"]["bot"]["networks"]'
+      - run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --build --rm locust
+      - run: |
+          active=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) between 1 and 20 from download_jobs")
+          test "$active" = t
+      - if: always()
+        run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest down --volumes --remove-orphans
