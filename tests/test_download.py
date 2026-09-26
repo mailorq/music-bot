@@ -87,7 +87,7 @@ def test_download_rejects_long_audio(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         download.Mp3Downloader().download(_track(), tmp_path)
 
 
-@pytest.mark.parametrize("duration", [None, True, float("nan"), float("inf"), 0])
+@pytest.mark.parametrize("duration", [None, True, float("nan"), float("inf"), 0, 10**1000])
 def test_download_rejects_unknown_or_invalid_duration(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, duration: object
 ) -> None:

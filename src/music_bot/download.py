@@ -52,9 +52,9 @@ class Mp3Downloader:
                 if (
                     isinstance(duration, bool)
                     or not isinstance(duration, (int, float))
-                    or not math.isfinite(duration)
                     or duration <= 0
                     or duration > _MAX_AUDIO_SECONDS
+                    or not math.isfinite(duration)
                 ):
                     raise DownloadError("track exceeds duration limit")
                 if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}:
