@@ -1,8 +1,11 @@
+import subprocess
 import time
 from typing import Any
 
+import orjson
 import pytest
 
+from music_bot.bandcamp_search import search as bandcamp_search
 from music_bot.models import Provider, Track
 from music_bot.providers import BandcampAdapter, YoutubeSearchProvider, iTunesSearchAdapter
 from music_bot.search import SearchBusyError, SearchService
@@ -102,13 +105,24 @@ def test_bandcamp_uses_public_track_pages_and_validates_duration(
             assert not download
             return {"duration": 1201 if url.endswith("too-long") else 30}
 
-    monkeypatch.setattr("music_bot.providers.httpx.Client", Client)
-    monkeypatch.setattr("music_bot.providers.YoutubeDL", FakeYdl)
+    monkeypatch.setattr("music_bot.bandcamp_search.httpx.Client", Client)
+    monkeypatch.setattr("music_bot.bandcamp_search.YoutubeDL", FakeYdl)
 
-    tracks = BandcampAdapter().search("live set", 3)
+    tracks = bandcamp_search("live set", 3)
     assert len(tracks) == 1
     assert tracks[0].provider is Provider.BANDCAMP
     assert tracks[0].duration_seconds == 30
+
+
+def test_bandcamp_adapter_has_wall_clock_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    def timeout(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        assert kwargs["timeout"] == 4
+        assert kwargs["input"] == orjson.dumps({"query": "live set", "limit": 1})
+        raise subprocess.TimeoutExpired("bandcamp", 4)
+
+    monkeypatch.setattr("music_bot.providers.subprocess.run", timeout)
+    with pytest.raises(subprocess.TimeoutExpired):
+        BandcampAdapter().search("live set", 1)
 
 
 @pytest.mark.asyncio

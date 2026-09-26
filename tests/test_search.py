@@ -152,8 +152,19 @@ def test_spotify_provider_parses_track() -> None:
     assert tracks[0].duration_seconds == 259
 
 
-def test_soundcloud_provider_skips_incomplete_item() -> None:
+def test_soundcloud_provider_skips_incomplete_item(monkeypatch: pytest.MonkeyPatch) -> None:
+    closed = False
+
+    class Session:
+        timeout = 0
+
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
     class Client:
+        _session = Session()
+
         def search_tracks(self, query: str, limit: int) -> list[SimpleNamespace]:
             assert (query, limit) == ("oasis wonderwall", 3)
             return [
@@ -169,13 +180,14 @@ def test_soundcloud_provider_skips_incomplete_item() -> None:
                 ),
             ]
 
-    provider = SoundcloudProvider.__new__(SoundcloudProvider)
-    provider._client = Client()
+    monkeypatch.setattr("music_bot.providers.SoundCloud", lambda client_id: Client())
+    provider = SoundcloudProvider("test")
 
     tracks = provider.search("oasis wonderwall", 3)
 
     assert len(tracks) == 1
     assert tracks[0].title == "Wonderwall"
+    assert closed
 
 
 def test_provider_payloads_reject_boolean_durations() -> None:

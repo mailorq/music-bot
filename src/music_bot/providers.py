@@ -1,19 +1,21 @@
 import re
+import subprocess
+import sys
+from contextlib import closing
 from functools import partial
 from itertools import islice
 from math import isfinite
 from typing import Any, Protocol
-from urllib.parse import urlparse
 
 import httpx
+import orjson
 import requests
 import spotipy
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from soundcloud import SoundCloud
 from spotipy.cache_handler import MemoryCacheHandler
 from spotipy.oauth2 import SpotifyClientCredentials
 from yt_dlp import YoutubeDL
-from yt_dlp.utils import DownloadError as YtDlpDownloadError
 from ytmusicapi import YTMusic
 
 from music_bot.models import Provider, Track
@@ -159,37 +161,35 @@ class SoundcloudProvider:
     name = Provider.SOUNDCLOUD
 
     def __init__(self, client_id: str) -> None:
-        self._client = SoundCloud(client_id=client_id)
-        # soundcloud-v2 exposes no timeout setting and its curl session defaults to 30 seconds
-        self._client._session.timeout = 3
+        self._client_id = client_id
 
     def search(self, query: str, limit: int) -> list[Track]:
         tracks: list[Track] = []
-        for item in islice(self._client.search_tracks(query, limit=limit), limit):
-            try:
-                if (
-                    isinstance(item.duration, bool)
-                    or not isinstance(item.duration, int)
-                    or not 30_000 <= item.duration <= 1_200_000
-                ):
-                    continue
-                tracks.append(
-                    Track(
-                        provider=self.name,
-                        provider_id=item.urn,
-                        title=item.title,
-                        artist=item.user.username,
-                        url=item.permalink_url,
-                        artwork_url=item.artwork_url,
-                        duration_seconds=item.duration // 1000,
+        client = SoundCloud(client_id=self._client_id)
+        client._session.timeout = 3
+        with closing(client._session):
+            for item in islice(client.search_tracks(query, limit=limit), limit):
+                try:
+                    if (
+                        isinstance(item.duration, bool)
+                        or not isinstance(item.duration, int)
+                        or not 30_000 <= item.duration <= 1_200_000
+                    ):
+                        continue
+                    tracks.append(
+                        Track(
+                            provider=self.name,
+                            provider_id=item.urn,
+                            title=item.title,
+                            artist=item.user.username,
+                            url=item.permalink_url,
+                            artwork_url=item.artwork_url,
+                            duration_seconds=item.duration // 1000,
+                        )
                     )
-                )
-            except AttributeError, ValidationError:
-                continue
+                except AttributeError, ValidationError:
+                    continue
         return tracks
-
-    def close(self) -> None:
-        self._client._session.close()
 
 
 class _ItunesTrack(_ProviderPayload):
@@ -245,77 +245,19 @@ class iTunesSearchAdapter:
         return tracks
 
 
-class _BandcampItem(_ProviderPayload):
-    type: str
-    id: int
-    name: str
-    band_name: str
-    item_url_path: str
-    img: str | None = None
-
-
-class _BandcampAuto(_ProviderPayload):
-    results: list[dict[str, Any]]
-
-
-class _BandcampResponse(_ProviderPayload):
-    auto: _BandcampAuto
-
-
 class BandcampAdapter:
     name = Provider.BANDCAMP
 
     def search(self, query: str, limit: int) -> list[Track]:
-        with httpx.Client(timeout=2, follow_redirects=False) as client:
-            response = client.post(
-                "https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic",
-                json={"search_text": query, "search_filter": "t", "full_page": False},
-            )
-            response.raise_for_status()
-            payload = _BandcampResponse.model_validate(response.json())
-        tracks: list[Track] = []
-        for item in payload.auto.results[: min(limit, 3)]:
-            try:
-                parsed = _BandcampItem.model_validate(item)
-                url = urlparse(parsed.item_url_path)
-                if (
-                    parsed.type != "t"
-                    or url.scheme != "https"
-                    or url.hostname is None
-                    or not url.hostname.endswith(".bandcamp.com")
-                    or not url.path.startswith("/track/")
-                    or url.port is not None
-                    or url.username is not None
-                    or url.password is not None
-                ):
-                    continue
-                options = {"quiet": True, "no_warnings": True, "socket_timeout": 2, "retries": 0}
-                with YoutubeDL(options) as ydl:
-                    info = ydl.extract_info(parsed.item_url_path, download=False)
-                if not isinstance(info, dict):
-                    continue
-                duration = info.get("duration")
-                if (
-                    isinstance(duration, bool)
-                    or not isinstance(duration, (int, float))
-                    or not isfinite(duration)
-                    or not 30 <= duration <= 1200
-                ):
-                    continue
-                tracks.append(
-                    Track(
-                        provider=self.name,
-                        provider_id=str(parsed.id),
-                        title=parsed.name,
-                        artist=parsed.band_name,
-                        url=parsed.item_url_path,
-                        artwork_url=parsed.img,
-                        duration_seconds=int(duration),
-                    )
-                )
-            except ValidationError, YtDlpDownloadError, OSError, ValueError:
-                continue
-        return tracks
+        completed = subprocess.run(
+            [sys.executable, "-m", "music_bot.bandcamp_search"],
+            input=orjson.dumps({"query": query, "limit": min(limit, 3)}),
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=4,
+        )
+        return TypeAdapter(list[Track]).validate_json(completed.stdout)
 
 
 class YoutubeSearchProvider:
