@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from music_bot.config import Settings
+from music_bot.config import DatabaseSettings, Settings, WorkerSettings
 
 
 def test_settings_hide_bot_token() -> None:
@@ -19,3 +19,11 @@ def test_settings_reject_invalid_search_timeout() -> None:
 def test_settings_reject_weak_webhook_secret(secret: str) -> None:
     with pytest.raises(ValidationError):
         Settings(bot_token="test-secret", webhook_secret=secret)
+
+
+def test_database_and_beat_settings_do_not_require_bot_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("BOT_TOKEN", raising=False)
+    assert DatabaseSettings().database_sync_url.startswith("postgresql+psycopg://")
+    assert WorkerSettings().bot_token is None

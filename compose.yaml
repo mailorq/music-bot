@@ -1,17 +1,3 @@
-x-app-env: &app-env
-  BOT_TOKEN: ${BOT_TOKEN:?set bot token}
-  SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
-  SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
-  SOUNDCLOUD_CLIENT_ID: ${SOUNDCLOUD_CLIENT_ID:-}
-  UPSTREAM_SEARCH_PER_SECOND: ${UPSTREAM_SEARCH_PER_SECOND:-100}
-  REDIS_URL: redis://redis:6379/0
-  DATABASE_URL: postgresql+asyncpg://music:music@postgres:5432/music
-  DATABASE_SYNC_URL: postgresql+psycopg://music:music@postgres:5432/music
-  RABBITMQ_URL: amqp://music:music@rabbitmq:5672//
-  WEBHOOK_BASE_URL: ${WEBHOOK_BASE_URL:-}
-  WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
-  METRICS_PORT: 9100
-
 x-logging: &bounded-logging
   driver: json-file
   options:
@@ -20,45 +6,96 @@ x-logging: &bounded-logging
 
 x-app: &app
   build: .
-  environment: *app-env
-  labels:
-    music.bot.logs: "true"
+  read_only: true
+  user: "10001:10001"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  mem_limit: 512m
+  cpus: 1
   logging: *bounded-logging
   restart: unless-stopped
 
 services:
   postgres:
     image: postgres:18-alpine
-    logging: *bounded-logging
     environment:
       POSTGRES_DB: music
       POSTGRES_USER: music
-      POSTGRES_PASSWORD: music
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set postgres password}
     volumes:
       - postgres-data:/var/lib/postgresql
+    networks: [backend]
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 2
+    security_opt: [no-new-privileges:true]
+    logging: *bounded-logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U music -d music"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  redis:
+  redis-rate:
     image: redis:8-alpine
+    user: "10001:10001"
+    read_only: true
+    environment:
+      REDIS_PASSWORD: ${REDIS_RATE_PASSWORD:?set redis rate password}
+    command: ["sh", "-ec", "exec redis-server --save \"\" --appendonly no --maxmemory 128mb --maxmemory-policy noeviction --requirepass \"$$REDIS_PASSWORD\""]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    networks: [backend]
+    pids_limit: 64
+    mem_limit: 192m
+    cpus: 1
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     logging: *bounded-logging
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-cache:
+    image: redis:8-alpine
+    user: "10001:10001"
+    read_only: true
+    environment:
+      REDIS_PASSWORD: ${REDIS_CACHE_PASSWORD:?set redis cache password}
+    command: ["sh", "-ec", "exec redis-server --save \"\" --appendonly no --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass \"$$REDIS_PASSWORD\""]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    networks: [backend]
+    pids_limit: 64
+    mem_limit: 320m
+    cpus: 1
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: *bounded-logging
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
 
   rabbitmq:
     image: rabbitmq:4-management-alpine
-    logging: *bounded-logging
     environment:
       RABBITMQ_DEFAULT_USER: music
-      RABBITMQ_DEFAULT_PASS: music
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set rabbitmq password}
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
+    networks: [backend]
+    pids_limit: 256
+    mem_limit: 768m
+    cpus: 1
+    security_opt: [no-new-privileges:true]
+    logging: *bounded-logging
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -67,22 +104,41 @@ services:
 
   migrate:
     <<: *app
-    restart: "no"
+    environment:
+      DATABASE_SYNC_URL: postgresql+psycopg://music:${POSTGRES_PASSWORD:?set postgres password}@postgres:5432/music
     command: ["alembic", "upgrade", "head"]
+    networks: [backend]
+    restart: "no"
     depends_on:
       postgres:
         condition: service_healthy
 
   bot:
     <<: *app
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?set bot token}
+      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
+      SOUNDCLOUD_CLIENT_ID: ${SOUNDCLOUD_CLIENT_ID:-}
+      UPSTREAM_SEARCH_PER_SECOND: ${UPSTREAM_SEARCH_PER_SECOND:-100}
+      REDIS_URL: redis://:${REDIS_RATE_PASSWORD:?set redis rate password}@redis-rate:6379/0
+      CACHE_REDIS_URL: redis://:${REDIS_CACHE_PASSWORD:?set redis cache password}@redis-cache:6379/0
+      DATABASE_URL: postgresql+asyncpg://music:${POSTGRES_PASSWORD:?set postgres password}@postgres:5432/music
+      WEBHOOK_BASE_URL: ${WEBHOOK_BASE_URL:-}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      METRICS_PORT: 9100
+      LOG_SERVICE: bot
+    volumes:
+      - app-logs:/var/log/music-bot
+    networks: [backend, outbound, observability]
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
       migrate:
         condition: service_completed_successfully
-      redis:
+      redis-rate:
         condition: service_healthy
-      rabbitmq:
+      redis-cache:
         condition: service_healthy
 
   worker:
@@ -91,7 +147,17 @@ services:
     cpus: 2
     mem_limit: 1g
     tmpfs:
-      - /tmp:size=512m
+      - /tmp:size=512m,mode=1777
+      - /tmp/deno:size=32m,mode=0700,uid=10001,gid=10001
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?set bot token}
+      DATABASE_SYNC_URL: postgresql+psycopg://music:${POSTGRES_PASSWORD:?set postgres password}@postgres:5432/music
+      RABBITMQ_URL: amqp://music:${RABBITMQ_PASSWORD:?set rabbitmq password}@rabbitmq:5672//
+      LOG_SERVICE: worker
+      DENO_DIR: /tmp/deno
+    volumes:
+      - app-logs:/var/log/music-bot
+    networks: [backend, outbound]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -100,7 +166,14 @@ services:
 
   beat:
     <<: *app
-    command: ["celery", "-A", "music_bot.worker:celery_app", "beat", "--loglevel=info"]
+    environment:
+      DATABASE_SYNC_URL: postgresql+psycopg://music:${POSTGRES_PASSWORD:?set postgres password}@postgres:5432/music
+      RABBITMQ_URL: amqp://music:${RABBITMQ_PASSWORD:?set rabbitmq password}@rabbitmq:5672//
+      LOG_SERVICE: beat
+    command: ["celery", "-A", "music_bot.worker:celery_app", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
+    volumes:
+      - app-logs:/var/log/music-bot
+    networks: [backend]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -109,37 +182,58 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.13.3
-    logging: *bounded-logging
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
+    networks: [observability]
+    pids_limit: 128
+    cap_drop: [ALL]
+    mem_limit: 512m
+    cpus: 1
+    security_opt: [no-new-privileges:true]
+    logging: *bounded-logging
     restart: unless-stopped
 
   loki:
     image: grafana/loki:3.6.4
-    logging: *bounded-logging
     command: ["-config.file=/etc/loki/loki.yml"]
     volumes:
       - ./observability/loki.yml:/etc/loki/loki.yml:ro
       - loki-data:/loki
+    networks: [observability]
+    pids_limit: 128
+    cap_drop: [ALL]
+    mem_limit: 512m
+    cpus: 1
+    security_opt: [no-new-privileges:true]
+    logging: *bounded-logging
     restart: unless-stopped
 
   alloy:
     image: grafana/alloy:v1.19.1
-    logging: *bounded-logging
     command: ["run", "--storage.path=/var/lib/alloy", "/etc/alloy/config.alloy"]
     volumes:
       - ./observability/alloy.alloy:/etc/alloy/config.alloy:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - app-logs:/var/log/music-bot:ro
       - alloy-data:/var/lib/alloy
+    networks: [observability]
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 1
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: *bounded-logging
     depends_on:
+      - bot
       - loki
     restart: unless-stopped
 
   grafana:
     image: grafana/grafana:13.2.0
-    logging: *bounded-logging
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set grafana admin password}
     ports:
@@ -149,10 +243,24 @@ services:
       - ./observability/grafana/dashboard-provider.yml:/etc/grafana/provisioning/dashboards/dashboard-provider.yml:ro
       - ./observability/grafana/music-bot.json:/etc/grafana/provisioning/dashboards/music-bot.json:ro
       - grafana-data:/var/lib/grafana
+    networks: [observability]
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: *bounded-logging
     depends_on:
       - prometheus
       - loki
     restart: unless-stopped
+
+networks:
+  backend:
+    internal: true
+  outbound: {}
+  observability:
+    internal: true
 
 volumes:
   postgres-data:
@@ -161,3 +269,4 @@ volumes:
   loki-data:
   alloy-data:
   grafana-data:
+  app-logs:

@@ -63,8 +63,19 @@ class MusicBot:
             max_connections=128,
             health_check_interval=30,
         )
-        self.results = ResultStore(self.redis)
-        self.cache = SearchCache(self.redis)
+        self.cache_redis = (
+            Redis.from_url(
+                settings.cache_redis_url,
+                socket_connect_timeout=1,
+                socket_timeout=1,
+                max_connections=128,
+                health_check_interval=30,
+            )
+            if settings.cache_redis_url is not None
+            else self.redis
+        )
+        self.results = ResultStore(self.cache_redis)
+        self.cache = SearchCache(self.cache_redis)
         self.limiter = RateLimiter(self.redis)
         self.sessions, self.engine = create_async_sessions(settings.database_url)
         self._enqueue_slots = asyncio.Semaphore(8)
@@ -288,6 +299,8 @@ class MusicBot:
             )
         finally:
             await self.redis.aclose()
+            if self.cache_redis is not self.redis:
+                await self.cache_redis.aclose()
             await self.engine.dispose()
 
     def run_webhook(self) -> None:
@@ -330,6 +343,8 @@ class MusicBot:
 
         async def close_redis(_: web.Application) -> None:
             await self.redis.aclose()
+            if self.cache_redis is not self.redis:
+                await self.cache_redis.aclose()
             await self.engine.dispose()
 
         app.on_startup.append(configure_webhook)

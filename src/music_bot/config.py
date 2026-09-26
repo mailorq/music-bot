@@ -4,17 +4,25 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DOWNLOAD_TASK_TIME_LIMIT_SECONDS = 360
 
 
-class Settings(BaseSettings):
+class DatabaseSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_ignore_empty=True, extra="ignore")
 
+    database_sync_url: str = "postgresql+psycopg://music:music@localhost:5432/music"
+
+
+class WorkerSettings(DatabaseSettings):
+    bot_token: SecretStr | None = None
+    rabbitmq_url: str = "amqp://guest:guest@localhost:5672//"
+
+
+class Settings(DatabaseSettings):
     bot_token: SecretStr
     spotify_client_id: SecretStr | None = None
     spotify_client_secret: SecretStr | None = None
     soundcloud_client_id: SecretStr | None = None
     redis_url: str = "redis://localhost:6379/0"
+    cache_redis_url: str | None = None
     database_url: str = "postgresql+asyncpg://music:music@localhost:5432/music"
-    database_sync_url: str = "postgresql+psycopg://music:music@localhost:5432/music"
-    rabbitmq_url: str = "amqp://guest:guest@localhost:5672//"
     search_timeout_seconds: float = Field(default=4.0, gt=0, le=30)
     max_search_results: int = Field(default=5, ge=1, le=10)
     upstream_search_per_second: int = Field(default=100, ge=1, le=10_000)

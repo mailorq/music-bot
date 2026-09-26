@@ -16,11 +16,14 @@ RUN apt-get update \
     && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libmp3lame \
     && deno --version \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 10001 app
+    && useradd --create-home --uid 10001 app \
+    && mkdir -p /var/log/music-bot \
+    && chown app:app /var/log/music-bot
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY alembic.ini ./
 COPY migrations ./migrations
 ENV PATH="/app/.venv/bin:${PATH}"
+ENV PYTHONDONTWRITEBYTECODE=1
 USER app
 CMD ["music-bot"]

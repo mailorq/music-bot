@@ -8,7 +8,7 @@ import orjson
 from kombu.exceptions import OperationalError
 from pydantic import BaseModel, ValidationError
 
-from music_bot.config import Settings
+from music_bot.config import WorkerSettings
 from music_bot.db import (
     claim_download,
     create_sync_sessions,
@@ -22,8 +22,8 @@ from music_bot.models import Track
 from music_bot.queue import create_celery
 
 logger = logging.getLogger(__name__)
-settings = Settings()
-configure_logging(settings.bot_token.get_secret_value())
+settings = WorkerSettings()
+configure_logging(settings.bot_token.get_secret_value() if settings.bot_token else "")
 celery_app = create_celery(settings.rabbitmq_url)
 celery_app.conf.beat_schedule = {
     "dispatch-downloads": {
@@ -32,6 +32,12 @@ celery_app.conf.beat_schedule = {
     }
 }
 sessions = create_sync_sessions(settings.database_sync_url)
+
+
+def _required_token() -> str:
+    if settings.bot_token is None:
+        raise RuntimeError("bot token is required for delivery")
+    return settings.bot_token.get_secret_value()
 
 
 class _TelegramAudio(BaseModel):
@@ -54,7 +60,7 @@ class RetryableDeliveryError(Exception):
 
 
 def _send_audio(chat_id: int, track: Track, path: Path) -> str:
-    url = f"https://api.telegram.org/bot{settings.bot_token.get_secret_value()}/sendAudio"
+    url = f"https://api.telegram.org/bot{_required_token()}/sendAudio"
     with httpx.Client(timeout=120) as client, path.open("rb") as audio:
         response = client.post(
             url,
@@ -82,7 +88,7 @@ def _send_audio(chat_id: int, track: Track, path: Path) -> str:
 
 
 def _notify_failure(chat_id: int) -> None:
-    url = f"https://api.telegram.org/bot{settings.bot_token.get_secret_value()}/sendMessage"
+    url = f"https://api.telegram.org/bot{_required_token()}/sendMessage"
     try:
         with httpx.Client(timeout=10) as client:
             client.post(url, data={"chat_id": str(chat_id), "text": "не удалось подготовить mp3"})

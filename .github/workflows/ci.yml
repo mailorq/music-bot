@@ -27,7 +27,11 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest -q -m "not integration"
       - run: BOT_TOKEN=123456:testtoken uv run alembic upgrade head --sql > /dev/null
-      - run: BOT_TOKEN=123456:testtoken GRAFANA_ADMIN_PASSWORD=test-password docker compose config --quiet
+      - run: >-
+          BOT_TOKEN=123456:testtoken POSTGRES_PASSWORD=test-postgres
+          RABBITMQ_PASSWORD=test-rabbit REDIS_RATE_PASSWORD=test-rate
+          REDIS_CACHE_PASSWORD=test-cache GRAFANA_ADMIN_PASSWORD=test-grafana
+          docker compose config --quiet
       - run: python -m json.tool observability/grafana/music-bot.json > /dev/null
       - run: docker build --tag music-bot:ci .
       - run: docker run --rm --entrypoint python -e BOT_TOKEN=123456:testtoken music-bot:ci -c "import music_bot.main; import music_bot.worker"
@@ -38,6 +42,29 @@ jobs:
           -c:a libmp3lame -f mp3 /tmp/check.mp3 &&
           test "$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name
           -of default=noprint_wrappers=1:nokey=1 /tmp/check.mp3)" = mp3'
+      - name: compose runtime smoke
+        timeout-minutes: 10
+        env:
+          BOT_TOKEN: 123456:testtoken
+          POSTGRES_PASSWORD: test-postgres
+          RABBITMQ_PASSWORD: test-rabbit
+          REDIS_RATE_PASSWORD: test-rate
+          REDIS_CACHE_PASSWORD: test-cache
+          GRAFANA_ADMIN_PASSWORD: test-grafana
+        run: |
+          docker compose up --build -d worker beat redis-rate redis-cache
+          docker compose exec -T worker sh -ec 'test "$(id -u)" = 10001 && test -w /tmp && test -w /var/log/music-bot && test ! -e /var/run/docker.sock'
+          docker compose exec -T beat sh -ec 'test "$(id -u)" = 10001 && test -w /tmp'
+      - name: stop compose smoke
+        if: always()
+        env:
+          BOT_TOKEN: 123456:testtoken
+          POSTGRES_PASSWORD: test-postgres
+          RABBITMQ_PASSWORD: test-rabbit
+          REDIS_RATE_PASSWORD: test-rate
+          REDIS_CACHE_PASSWORD: test-cache
+          GRAFANA_ADMIN_PASSWORD: test-grafana
+        run: docker compose down --volumes --remove-orphans
 
   integration:
     runs-on: ubuntu-latest

@@ -1,31 +1,13 @@
-discovery.docker "containers" {
-  host = "unix:///var/run/docker.sock"
+local.file_match "music_bot" {
+  path_targets = [
+    {"__path__" = "/var/log/music-bot/bot-*.log*", "service" = "bot"},
+    {"__path__" = "/var/log/music-bot/worker-*.log*", "service" = "worker"},
+    {"__path__" = "/var/log/music-bot/beat-*.log*", "service" = "beat"},
+  ]
 }
 
-discovery.relabel "music_bot" {
-  targets = discovery.docker.containers.targets
-
-  rule {
-    source_labels = ["__meta_docker_container_label_music_bot_logs"]
-    action        = "keep"
-    regex         = "true"
-  }
-
-  rule {
-    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
-    action        = "keep"
-    regex         = "bot|worker|beat"
-  }
-
-  rule {
-    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
-    target_label  = "service"
-  }
-}
-
-loki.source.docker "music_bot" {
-  host       = "unix:///var/run/docker.sock"
-  targets    = discovery.relabel.music_bot.output
+loki.source.file "music_bot" {
+  targets    = local.file_match.music_bot.targets
   forward_to = [loki.write.local.receiver]
 }
 

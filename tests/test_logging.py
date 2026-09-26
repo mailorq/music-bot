@@ -49,3 +49,18 @@ def test_telegram_token_is_absent_from_audio_and_failure_logs(
     assert token not in output.out + output.err
     assert "[redacted]" in output.err
     assert not logging.getLogger("aiogram.event").isEnabledFor(logging.INFO)
+
+
+def test_application_file_log_is_bounded_and_redacted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LOG_SERVICE", "bot")
+    monkeypatch.setenv("HOSTNAME", "test")
+    configure_logging("secret-token", log_directory=tmp_path)
+    logging.getLogger("test").warning("value=%s", "secret-token")
+
+    data = (tmp_path / "bot-test.log").read_text()
+    assert "secret-token" not in data
+    assert "[redacted]" in data
+    monkeypatch.delenv("LOG_SERVICE")
+    configure_logging("")
