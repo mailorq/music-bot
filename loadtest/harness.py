@@ -58,7 +58,6 @@ def run() -> None:
             SyntheticProvider(Provider.BANDCAMP),
         ],
         youtube_fallback=SyntheticProvider(Provider.YOUTUBE),
-        admit=app._admit_provider,
         timeout_seconds=2,
     )
     app.run_webhook()

@@ -33,6 +33,29 @@ async def test_redis_token_bucket_is_atomic_across_clients() -> None:
         await other.aclose()
 
 
+async def test_itunes_global_bucket_allows_one_concurrent_search() -> None:
+    redis = Redis.from_url(os.environ["TEST_REDIS_URL"])
+    other = Redis.from_url(os.environ["TEST_REDIS_URL"])
+    try:
+        await redis.delete("rate:itunes:global")
+        first = RateLimiter(redis)
+        second = RateLimiter(other)
+
+        allowed = await asyncio.gather(
+            first.allow_itunes_search(),
+            second.allow_itunes_search(),
+            first.allow_itunes_search(),
+        )
+
+        assert sum(allowed) == 1
+        remaining = await redis.pttl("rate:itunes:global")
+        assert 0 < remaining <= 4_000
+    finally:
+        await redis.delete("rate:itunes:global")
+        await redis.aclose()
+        await other.aclose()
+
+
 async def test_cache_fill_has_single_owner_and_waiters_read_result() -> None:
     redis = Redis.from_url(os.environ["TEST_REDIS_URL"])
     cache = SearchCache(redis)
