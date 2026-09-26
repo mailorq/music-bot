@@ -1,7 +1,7 @@
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DOWNLOAD_TASK_TIME_LIMIT_SECONDS = 360
+DOWNLOAD_TASK_TIME_LIMIT_SECONDS = 600
 
 
 class DatabaseSettings(BaseSettings):

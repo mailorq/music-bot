@@ -21,6 +21,7 @@ async def test_dispatch_publishes_pending_job_to_rabbitmq(monkeypatch: pytest.Mo
     track = Track(
         provider=Provider.YOUTUBE_MUSIC,
         provider_id="sample",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url="https://music.youtube.com/watch?v=sample",

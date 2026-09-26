@@ -21,6 +21,7 @@ def test_worker_sends_mp3_and_reads_file_id(
     track = Track(
         provider=Provider.YOUTUBE_MUSIC,
         provider_id="sample",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url="https://music.youtube.com/watch?v=ZrOKjDZOtkA",
@@ -68,6 +69,7 @@ def test_telegram_429_schedules_bounded_retry(
     track = Track(
         provider=Provider.YOUTUBE_MUSIC,
         provider_id="sample",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url="https://music.youtube.com/watch?v=sample",

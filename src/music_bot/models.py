@@ -14,6 +14,11 @@ ARTWORK_HOSTS = frozenset(
         "i2.sndcdn.com",
         "i3.sndcdn.com",
         "i4.sndcdn.com",
+        "is1-ssl.mzstatic.com",
+        "is2-ssl.mzstatic.com",
+        "is3-ssl.mzstatic.com",
+        "is4-ssl.mzstatic.com",
+        "f4.bcbits.com",
     }
 )
 
@@ -36,6 +41,9 @@ class Provider(StrEnum):
     YOUTUBE_MUSIC = "youtube_music"
     SOUNDCLOUD = "soundcloud"
     SPOTIFY = "spotify"
+    ITUNES = "itunes"
+    BANDCAMP = "bandcamp"
+    YOUTUBE = "youtube"
 
 
 class SearchQuery(BaseModel):
@@ -70,7 +78,8 @@ class Track(BaseModel):
     artist: str = Field(min_length=1, max_length=250)
     url: str = Field(max_length=2048)
     artwork_url: str | None = None
-    duration_seconds: int | None = Field(default=None, ge=0, le=900)
+    duration_seconds: int = Field(ge=30, le=1200)
+    isrc: str | None = Field(default=None, pattern=r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
 
     @field_validator("artwork_url")
     @classmethod
@@ -100,6 +109,8 @@ class Track(BaseModel):
             Provider.YOUTUBE_MUSIC: {"music.youtube.com", "www.youtube.com"},
             Provider.SOUNDCLOUD: {"soundcloud.com", "www.soundcloud.com"},
             Provider.SPOTIFY: {"open.spotify.com"},
+            Provider.ITUNES: {"itunes.apple.com", "music.apple.com"},
+            Provider.YOUTUBE: {"www.youtube.com", "youtube.com"},
         }
         try:
             valid_port = parsed.port is None
@@ -107,7 +118,15 @@ class Track(BaseModel):
             raise ValueError("invalid track url") from error
         if (
             parsed.scheme != "https"
-            or parsed.hostname not in expected_hosts[self.provider]
+            or (
+                parsed.hostname not in expected_hosts.get(self.provider, set())
+                and not (
+                    self.provider is Provider.BANDCAMP
+                    and parsed.hostname is not None
+                    and parsed.hostname.endswith(".bandcamp.com")
+                    and parsed.path.startswith("/track/")
+                )
+            )
             or not valid_port
             or parsed.username is not None
             or parsed.password is not None

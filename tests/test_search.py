@@ -48,6 +48,7 @@ def test_track_rejects_wrong_provider_host() -> None:
         Track(
             provider=Provider.SPOTIFY,
             provider_id="abc",
+            duration_seconds=259,
             title="title",
             artist="artist",
             url="https://example.com/track/abc",
@@ -58,6 +59,7 @@ def test_track_discards_untrusted_artwork_url() -> None:
     track = Track(
         provider=Provider.SPOTIFY,
         provider_id="abc",
+        duration_seconds=259,
         title="title",
         artist="artist",
         url="https://open.spotify.com/track/abc",
@@ -74,6 +76,7 @@ def test_track_rejects_coerced_duration_and_unknown_fields() -> None:
         "title": "title",
         "artist": "artist",
         "url": "https://open.spotify.com/track/abc",
+        "duration_seconds": 259,
     }
     with pytest.raises(ValidationError):
         Track.model_validate({**payload, "duration_seconds": True})
@@ -82,10 +85,10 @@ def test_track_rejects_coerced_duration_and_unknown_fields() -> None:
     with pytest.raises(ValidationError):
         Track.model_validate({**payload, "duration_seconds": 10**20})
     with pytest.raises(ValidationError):
-        Track.model_validate({**payload, "duration_seconds": 901})
-    valid = Track.model_validate({**payload, "duration_seconds": 900})
+        Track.model_validate({**payload, "duration_seconds": 1201})
+    valid = Track.model_validate({**payload, "duration_seconds": 1200})
     serialized = orjson.loads(orjson.dumps(valid.model_dump(mode="json")))
-    assert serialized["duration_seconds"] == 900
+    assert serialized["duration_seconds"] == 1200
 
 
 def test_youtube_provider_parses_song() -> None:
@@ -211,6 +214,7 @@ async def test_search_merges_and_ranks_provider_results() -> None:
     exact = Track(
         provider=Provider.YOUTUBE_MUSIC,
         provider_id="exact",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url="https://music.youtube.com/watch?v=ZrOKjDZOtkA",
@@ -218,6 +222,7 @@ async def test_search_merges_and_ranks_provider_results() -> None:
     other = Track(
         provider=Provider.SPOTIFY,
         provider_id="other",
+        duration_seconds=259,
         title="Different Song",
         artist="Someone",
         url="https://open.spotify.com/track/other",
@@ -239,6 +244,7 @@ async def test_burst_waits_for_provider_slots_instead_of_returning_empty() -> No
     track = Track(
         provider=Provider.YOUTUBE_MUSIC,
         provider_id="sample",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url="https://music.youtube.com/watch?v=sample",

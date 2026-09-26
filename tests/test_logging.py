@@ -82,6 +82,7 @@ def test_telegram_token_is_absent_from_audio_and_failure_logs(
     track = Track(
         provider=Provider.YOUTUBE_MUSIC,
         provider_id="sample",
+        duration_seconds=259,
         title="title",
         artist="artist",
         url="https://music.youtube.com/watch?v=sample",

@@ -12,7 +12,8 @@ from yt_dlp.utils import DownloadError as YtDlpDownloadError
 from music_bot.models import ARTWORK_HOSTS, Provider, Track
 
 _MAX_SOURCE_BYTES = 100 * 1024 * 1024
-_MAX_AUDIO_SECONDS = 15 * 60
+_MAX_AUDIO_SECONDS = 20 * 60
+_MIN_AUDIO_SECONDS = 30
 _MAX_ARTWORK_BYTES = 2 * 1024 * 1024
 
 
@@ -52,7 +53,7 @@ class Mp3Downloader:
                 if (
                     isinstance(duration, bool)
                     or not isinstance(duration, (int, float))
-                    or duration <= 0
+                    or duration < _MIN_AUDIO_SECONDS
                     or duration > _MAX_AUDIO_SECONDS
                     or not math.isfinite(duration)
                 ):
@@ -99,7 +100,7 @@ class Mp3Downloader:
                     "-select_streams",
                     "a:0",
                     "-show_entries",
-                    "stream=codec_name",
+                    "stream=codec_name:format=duration",
                     "-of",
                     "default=noprint_wrappers=1:nokey=1",
                     str(output),
@@ -112,7 +113,19 @@ class Mp3Downloader:
             )
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             raise DownloadError("audio verification failed") from error
-        if probe.stdout.strip() != "mp3" or not output.is_file() or output.stat().st_size == 0:
+        lines = probe.stdout.strip().splitlines()
+        try:
+            output_duration = float(lines[1])
+        except (IndexError, ValueError) as error:
+            raise DownloadError("invalid mp3 duration") from error
+        if (
+            lines[0] != "mp3"
+            or not math.isfinite(output_duration)
+            or not _MIN_AUDIO_SECONDS <= output_duration <= _MAX_AUDIO_SECONDS
+            or abs(output_duration - duration) > max(5, duration * 0.02)
+            or not output.is_file()
+            or output.stat().st_size == 0
+        ):
             raise DownloadError("invalid mp3 output")
         if output.stat().st_size > 50 * 1024 * 1024:
             raise DownloadError("mp3 exceeds telegram size limit")
@@ -164,7 +177,7 @@ class Mp3Downloader:
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=120,
+            timeout=240,
         )
 
     @staticmethod
@@ -174,11 +187,21 @@ class Mp3Downloader:
             Provider.YOUTUBE_MUSIC: {"music.youtube.com", "www.youtube.com", "youtube.com"},
             Provider.SOUNDCLOUD: {"soundcloud.com", "www.soundcloud.com"},
             Provider.SPOTIFY: {"music.youtube.com", "www.youtube.com", "youtube.com"},
+            Provider.ITUNES: {"music.youtube.com", "www.youtube.com", "youtube.com"},
+            Provider.YOUTUBE: {"www.youtube.com", "youtube.com"},
         }
         try:
             return (
                 parsed.scheme == "https"
-                and parsed.hostname in hosts[track.provider]
+                and (
+                    parsed.hostname in hosts.get(track.provider, set())
+                    or (
+                        track.provider is Provider.BANDCAMP
+                        and parsed.hostname is not None
+                        and parsed.hostname.endswith(".bandcamp.com")
+                        and parsed.path.startswith("/track/")
+                    )
+                )
                 and parsed.port is None
                 and parsed.username is None
                 and parsed.password is None
@@ -187,7 +210,7 @@ class Mp3Downloader:
             return False
 
     def _source_url(self, track: Track) -> str:
-        if track.provider is not Provider.SPOTIFY:
+        if track.provider not in {Provider.SPOTIFY, Provider.ITUNES}:
             return track.url
         query = f"{track.artist} {track.title} audio"
         try:

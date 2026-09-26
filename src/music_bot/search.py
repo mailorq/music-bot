@@ -1,12 +1,12 @@
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from time import monotonic
 
 from rapidfuzz import fuzz
 
 from music_bot.metrics import PROVIDER_LATENCY, PROVIDER_REQUESTS
-from music_bot.models import Track
+from music_bot.models import Provider, Track
 from music_bot.providers import SearchProvider
 
 logger = logging.getLogger(__name__)
@@ -22,17 +22,39 @@ class SearchService:
         providers: Sequence[SearchProvider],
         timeout_seconds: float = 4.0,
         provider_parallelism: int = 4,
+        youtube_fallback: SearchProvider | None = None,
+        admit: Callable[[Provider], Awaitable[bool]] | None = None,
     ) -> None:
         self._providers = providers
         self._timeout_seconds = timeout_seconds
+        self._youtube_fallback = youtube_fallback
+        self._admit = admit
+        self._running: set[asyncio.Task[list[Track]]] = set()
         self._slots = {
-            provider.name: asyncio.Semaphore(provider_parallelism) for provider in providers
+            provider.name: asyncio.Semaphore(provider_parallelism)
+            for provider in [*providers, *([youtube_fallback] if youtube_fallback else [])]
         }
 
     async def search(self, query: str, limit: int) -> list[Track]:
-        batches = await asyncio.gather(
-            *(self._run_provider(provider, query, limit) for provider in self._providers)
-        )
+        deadline = monotonic() + self._timeout_seconds
+
+        async def run(provider: SearchProvider) -> list[tuple[list[Track], bool]]:
+            result = await self._run_provider(provider, query, limit, deadline)
+            tracks, ok = result
+            batches = [result]
+            if (
+                provider.name is Provider.YOUTUBE_MUSIC
+                and ok
+                and not tracks
+                and self._youtube_fallback is not None
+                and monotonic() < deadline
+            ):
+                fallback = await self._run_provider(self._youtube_fallback, query, limit, deadline)
+                batches.append(fallback)
+            return batches
+
+        grouped = await asyncio.gather(*(run(provider) for provider in self._providers))
+        batches = [batch for group in grouped for batch in group]
         if batches and not any(ok for _, ok in batches):
             raise SearchBusyError("all providers unavailable")
         unique: dict[tuple[str, str], Track] = {}
@@ -46,10 +68,17 @@ class SearchService:
         )[:limit]
 
     async def _run_provider(
-        self, provider: SearchProvider, query: str, limit: int
+        self, provider: SearchProvider, query: str, limit: int, deadline: float
     ) -> tuple[list[Track], bool]:
         started = monotonic()
-        deadline = started + self._timeout_seconds
+        if self._admit is not None:
+            try:
+                if not await self._admit(provider.name):
+                    PROVIDER_REQUESTS.labels(provider.name.value, "limited").inc()
+                    return [], False
+            except Exception:
+                PROVIDER_REQUESTS.labels(provider.name.value, "admission_error").inc()
+                return [], False
         semaphore = self._slots[provider.name]
         try:
             await asyncio.wait_for(semaphore.acquire(), timeout=max(0.001, deadline - monotonic()))
@@ -58,8 +87,10 @@ class SearchService:
             return [], False
 
         task = asyncio.create_task(asyncio.to_thread(provider.search, query, limit))
+        self._running.add(task)
 
         def release_slot(done: asyncio.Task[list[Track]]) -> None:
+            self._running.discard(done)
             semaphore.release()
             if not done.cancelled():
                 done.exception()
@@ -83,3 +114,17 @@ class SearchService:
         finally:
             PROVIDER_LATENCY.labels(provider.name.value).observe(monotonic() - started)
         return [], False
+
+    async def aclose(self) -> None:
+        if self._running:
+            await asyncio.wait(self._running, timeout=self._timeout_seconds + 5)
+        if self._running:
+            logger.warning("provider calls still running at shutdown")
+            return
+        for provider in [
+            *self._providers,
+            *([self._youtube_fallback] if self._youtube_fallback else []),
+        ]:
+            close = getattr(provider, "close", None)
+            if callable(close):
+                await asyncio.to_thread(close)

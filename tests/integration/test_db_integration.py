@@ -27,6 +27,7 @@ def _track() -> Track:
     return Track(
         provider=Provider.YOUTUBE_MUSIC,
         provider_id="sample",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url="https://music.youtube.com/watch?v=sample",

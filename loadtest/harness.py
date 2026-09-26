@@ -19,6 +19,7 @@ class SyntheticProvider:
             Track(
                 provider=self.name,
                 provider_id=identifier,
+                duration_seconds=259,
                 title=query,
                 artist="load test",
                 url=f"https://music.youtube.com/watch?v={identifier}",

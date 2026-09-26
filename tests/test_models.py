@@ -10,6 +10,7 @@ def test_track_rejects_nonstandard_ports_and_credentials() -> None:
         "provider_id": "sample",
         "title": "title",
         "artist": "artist",
+        "duration_seconds": 259,
     }
     with pytest.raises(ValidationError):
         Track(**fields, url="https://music.youtube.com:444/watch?v=sample")

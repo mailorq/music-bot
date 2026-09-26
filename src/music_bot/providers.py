@@ -1,13 +1,18 @@
 from functools import partial
 from itertools import islice
+from math import isfinite
 from typing import Any, Protocol
+from urllib.parse import urlparse
 
+import httpx
 import requests
 import spotipy
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from soundcloud import SoundCloud
 from spotipy.cache_handler import MemoryCacheHandler
 from spotipy.oauth2 import SpotifyClientCredentials
+from yt_dlp import YoutubeDL
+from yt_dlp.utils import DownloadError as YtDlpDownloadError
 from ytmusicapi import YTMusic
 
 from music_bot.models import Provider, Track
@@ -36,7 +41,7 @@ class _YtSong(_ProviderPayload):
     title: str
     artists: list[_YtArtist]
     thumbnails: list[_YtThumbnail] = Field(default_factory=list)
-    duration_seconds: int | None = None
+    duration_seconds: int
 
 
 class YoutubeMusicProvider:
@@ -53,7 +58,7 @@ class YoutubeMusicProvider:
         for item in raw_results:
             try:
                 song = _YtSong.model_validate(item)
-                if not song.artists or not song.video_id:
+                if not song.artists or not song.video_id or not 30 <= song.duration_seconds <= 1200:
                     continue
                 artwork = song.thumbnails[-1].url if song.thumbnails else None
                 tracks.append(
@@ -70,6 +75,9 @@ class YoutubeMusicProvider:
             except ValidationError:
                 continue
         return tracks
+
+    def close(self) -> None:
+        self._client._session.close()
 
 
 class _SpotifyArtist(_ProviderPayload):
@@ -94,7 +102,7 @@ class _SpotifyTrack(_ProviderPayload):
     artists: list[_SpotifyArtist]
     album: _SpotifyAlbum
     external_urls: _SpotifyUrls
-    duration_ms: int | None = None
+    duration_ms: int
 
 
 class SpotifyProvider:
@@ -107,6 +115,7 @@ class SpotifyProvider:
             cache_handler=MemoryCacheHandler(),
             requests_timeout=3,
         )
+        self._credentials = credentials
         self._client = spotipy.Spotify(
             client_credentials_manager=credentials,
             requests_timeout=3,
@@ -122,7 +131,7 @@ class SpotifyProvider:
         for item in raw_items:
             try:
                 parsed = _SpotifyTrack.model_validate(item)
-                if not parsed.artists:
+                if not parsed.artists or not 30_000 <= parsed.duration_ms <= 1_200_000:
                     continue
                 artwork = parsed.album.images[0].url if parsed.album.images else None
                 tracks.append(
@@ -133,14 +142,16 @@ class SpotifyProvider:
                         artist=", ".join(artist.name for artist in parsed.artists),
                         url=parsed.external_urls.spotify,
                         artwork_url=artwork,
-                        duration_seconds=(
-                            parsed.duration_ms // 1000 if parsed.duration_ms is not None else None
-                        ),
+                        duration_seconds=parsed.duration_ms // 1000,
                     )
                 )
             except ValidationError:
                 continue
         return tracks
+
+    def close(self) -> None:
+        self._client._session.close()
+        self._credentials._session.close()
 
 
 class SoundcloudProvider:
@@ -155,7 +166,11 @@ class SoundcloudProvider:
         tracks: list[Track] = []
         for item in islice(self._client.search_tracks(query, limit=limit), limit):
             try:
-                if isinstance(item.duration, bool) or not isinstance(item.duration, int):
+                if (
+                    isinstance(item.duration, bool)
+                    or not isinstance(item.duration, int)
+                    or not 30_000 <= item.duration <= 1_200_000
+                ):
                     continue
                 tracks.append(
                     Track(
@@ -169,5 +184,171 @@ class SoundcloudProvider:
                     )
                 )
             except AttributeError, ValidationError:
+                continue
+        return tracks
+
+    def close(self) -> None:
+        self._client._session.close()
+
+
+class _ItunesTrack(_ProviderPayload):
+    track_id: int = Field(alias="trackId")
+    track_name: str = Field(alias="trackName")
+    artist_name: str = Field(alias="artistName")
+    track_time_millis: int = Field(alias="trackTimeMillis")
+    track_view_url: str = Field(alias="trackViewUrl")
+    artwork_url: str | None = Field(default=None, alias="artworkUrl100")
+    isrc: str | None = None
+
+
+class _ItunesResponse(_ProviderPayload):
+    results: list[dict[str, Any]]
+
+
+class iTunesSearchAdapter:
+    name = Provider.ITUNES
+
+    def search(self, query: str, limit: int) -> list[Track]:
+        with httpx.Client(timeout=3, follow_redirects=False) as client:
+            response = client.get(
+                "https://itunes.apple.com/search",
+                params={"term": query, "media": "music", "entity": "song", "limit": min(limit, 10)},
+            )
+            response.raise_for_status()
+            payload = _ItunesResponse.model_validate(response.json())
+        tracks: list[Track] = []
+        for item in payload.results:
+            try:
+                parsed = _ItunesTrack.model_validate(item)
+                if not 30_000 <= parsed.track_time_millis <= 1_200_000:
+                    continue
+                tracks.append(
+                    Track(
+                        provider=self.name,
+                        provider_id=str(parsed.track_id),
+                        title=parsed.track_name,
+                        artist=parsed.artist_name,
+                        url=parsed.track_view_url,
+                        artwork_url=parsed.artwork_url,
+                        duration_seconds=parsed.track_time_millis // 1000,
+                        isrc=parsed.isrc,
+                    )
+                )
+            except ValidationError:
+                continue
+        return tracks
+
+
+class _BandcampItem(_ProviderPayload):
+    type: str
+    id: int
+    name: str
+    band_name: str
+    item_url_path: str
+    img: str | None = None
+
+
+class _BandcampAuto(_ProviderPayload):
+    results: list[dict[str, Any]]
+
+
+class _BandcampResponse(_ProviderPayload):
+    auto: _BandcampAuto
+
+
+class BandcampAdapter:
+    name = Provider.BANDCAMP
+
+    def search(self, query: str, limit: int) -> list[Track]:
+        with httpx.Client(timeout=2, follow_redirects=False) as client:
+            response = client.post(
+                "https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic",
+                json={"search_text": query, "search_filter": "t", "full_page": False},
+            )
+            response.raise_for_status()
+            payload = _BandcampResponse.model_validate(response.json())
+        tracks: list[Track] = []
+        for item in payload.auto.results[: min(limit, 3)]:
+            try:
+                parsed = _BandcampItem.model_validate(item)
+                url = urlparse(parsed.item_url_path)
+                if (
+                    parsed.type != "t"
+                    or url.scheme != "https"
+                    or url.hostname is None
+                    or not url.hostname.endswith(".bandcamp.com")
+                    or not url.path.startswith("/track/")
+                    or url.port is not None
+                    or url.username is not None
+                    or url.password is not None
+                ):
+                    continue
+                options = {"quiet": True, "no_warnings": True, "socket_timeout": 2, "retries": 0}
+                with YoutubeDL(options) as ydl:
+                    info = ydl.extract_info(parsed.item_url_path, download=False)
+                if not isinstance(info, dict):
+                    continue
+                duration = info.get("duration")
+                if (
+                    isinstance(duration, bool)
+                    or not isinstance(duration, (int, float))
+                    or not isfinite(duration)
+                    or not 30 <= duration <= 1200
+                ):
+                    continue
+                tracks.append(
+                    Track(
+                        provider=self.name,
+                        provider_id=str(parsed.id),
+                        title=parsed.name,
+                        artist=parsed.band_name,
+                        url=parsed.item_url_path,
+                        artwork_url=parsed.img,
+                        duration_seconds=int(duration),
+                    )
+                )
+            except ValidationError, YtDlpDownloadError, OSError, ValueError:
+                continue
+        return tracks
+
+
+class YoutubeSearchProvider:
+    name = Provider.YOUTUBE
+
+    def search(self, query: str, limit: int) -> list[Track]:
+        options = {"quiet": True, "no_warnings": True, "socket_timeout": 3, "retries": 0}
+        with YoutubeDL(options) as ydl:
+            payload = ydl.extract_info(f"ytsearch{min(limit, 5)}:{query}", download=False)
+        if not isinstance(payload, dict) or not isinstance(payload.get("entries"), list):
+            return []
+        tracks: list[Track] = []
+        for item in payload["entries"]:
+            if not isinstance(item, dict):
+                continue
+            duration = item.get("duration")
+            url = item.get("webpage_url")
+            identifier = item.get("id")
+            if (
+                isinstance(duration, bool)
+                or not isinstance(duration, (int, float))
+                or not isfinite(duration)
+                or not 30 <= duration <= 1200
+                or not isinstance(url, str)
+                or not isinstance(identifier, str)
+            ):
+                continue
+            try:
+                tracks.append(
+                    Track(
+                        provider=self.name,
+                        provider_id=identifier,
+                        title=item["title"],
+                        artist=item["uploader"],
+                        url=url,
+                        artwork_url=item.get("thumbnail"),
+                        duration_seconds=int(duration),
+                    )
+                )
+            except KeyError, ValidationError:
                 continue
         return tracks

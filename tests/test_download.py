@@ -17,6 +17,7 @@ def _track(provider: Provider = Provider.YOUTUBE_MUSIC) -> Track:
     return Track(
         provider=provider,
         provider_id="sample",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url=url,
@@ -52,7 +53,7 @@ def test_download_uses_native_mp3_encoder(monkeypatch: pytest.MonkeyPatch, tmp_p
         if command[0] == "ffmpeg":
             Path(command[-1]).write_bytes(b"mp3")
             return subprocess.CompletedProcess(command, 0)
-        return subprocess.CompletedProcess(command, 0, stdout="mp3\n")
+        return subprocess.CompletedProcess(command, 0, stdout="mp3\n259.0\n")
 
     monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
     monkeypatch.setattr(download.subprocess, "run", fake_run)
@@ -79,7 +80,7 @@ def test_download_rejects_long_audio(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
         def extract_info(self, url: str, download: bool) -> dict[str, Any]:
             assert not download
-            return {"webpage_url": url, "duration": 901}
+            return {"webpage_url": url, "duration": 1201}
 
     monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
 
@@ -371,7 +372,7 @@ def test_invalid_cover_retries_conversion_without_cover(
 
     def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if command[0] == "ffprobe":
-            return subprocess.CompletedProcess(command, 0, stdout="mp3\n")
+            return subprocess.CompletedProcess(command, 0, stdout="mp3\n60.0\n")
         calls.append(command)
         if str(artwork) in command:
             raise subprocess.CalledProcessError(1, command)
