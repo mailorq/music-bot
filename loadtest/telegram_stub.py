@@ -5,10 +5,11 @@ from time import time
 from aiohttp import web
 
 latest: dict[int, dict[str, str]] = {}
+latest_text: dict[int, str] = {}
 calls: Counter[str] = Counter()
 
 
-def record_callbacks(chat_id: int, markup: str) -> None:
+def record_callbacks(chat_id: int, markup: str, message_text: str = "") -> None:
     buttons = json.loads(markup).get("inline_keyboard", [])
     for row in buttons:
         for button in row:
@@ -16,6 +17,7 @@ def record_callbacks(chat_id: int, markup: str) -> None:
             action = data.partition(":")[0]
             if action in {"view", "download"}:
                 latest.setdefault(chat_id, {})[action] = data
+                latest_text[chat_id] = message_text
 
 
 def take_callback(user_id: int, action: str) -> str | None:
@@ -25,6 +27,7 @@ def take_callback(user_id: int, action: str) -> str | None:
     data = callbacks.pop(action, None)
     if not callbacks:
         latest.pop(user_id, None)
+        latest_text.pop(user_id, None)
     return data
 
 
@@ -40,7 +43,7 @@ async def api(request: web.Request) -> web.Response:
         chat_id = int(str(form["chat_id"]))
         markup = form.get("reply_markup")
         if isinstance(markup, str):
-            record_callbacks(chat_id, markup)
+            record_callbacks(chat_id, markup, str(form.get("text", "")))
         return web.json_response(
             {
                 "ok": True,
@@ -58,8 +61,11 @@ async def api(request: web.Request) -> web.Response:
 async def latest_callback(request: web.Request) -> web.Response:
     user_id = int(request.match_info["user_id"])
     action = request.match_info["action"]
+    message_text = latest_text.get(user_id, "")
     data = take_callback(user_id, action)
-    return web.json_response({"data": data}, status=200 if data is not None else 404)
+    return web.json_response(
+        {"data": data, "text": message_text}, status=200 if data is not None else 404
+    )
 
 
 async def health(_: web.Request) -> web.Response:

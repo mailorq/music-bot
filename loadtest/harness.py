@@ -11,10 +11,28 @@ from music_bot.search import SearchService
 
 
 class SyntheticProvider:
-    name = Provider.YOUTUBE_MUSIC
+    def __init__(self, name: Provider) -> None:
+        self.name = name
 
     def search(self, query: str, limit: int) -> list[Track]:
+        lower = query.casefold()
+        if self.name is Provider.YOUTUBE_MUSIC and any(
+            source in lower for source in ("itunes", "bandcamp", "fallback")
+        ):
+            return []
+        if self.name is Provider.ITUNES and "itunes" not in lower:
+            return []
+        if self.name is Provider.BANDCAMP and "bandcamp" not in lower:
+            return []
+        if self.name is Provider.YOUTUBE and "fallback" not in lower:
+            return []
         identifier = hashlib.sha256(query.encode()).hexdigest()[:11]
+        urls = {
+            Provider.YOUTUBE_MUSIC: f"https://music.youtube.com/watch?v={identifier}",
+            Provider.ITUNES: f"https://music.apple.com/us/song/{identifier}",
+            Provider.BANDCAMP: f"https://artist.bandcamp.com/track/{identifier}",
+            Provider.YOUTUBE: f"https://www.youtube.com/watch?v={identifier}",
+        }
         return [
             Track(
                 provider=self.name,
@@ -22,7 +40,7 @@ class SyntheticProvider:
                 duration_seconds=259,
                 title=query,
                 artist="load test",
-                url=f"https://music.youtube.com/watch?v={identifier}",
+                url=urls[self.name],
             )
         ][:limit]
 
@@ -33,7 +51,16 @@ def run() -> None:
     start_metrics(settings.metrics_port)
     app = MusicBot(settings)
     app.bot.session.api = TelegramAPIServer.from_base("http://telegram-stub:8081")
-    app.search = SearchService([SyntheticProvider()], timeout_seconds=2)
+    app.search = SearchService(
+        [
+            SyntheticProvider(Provider.YOUTUBE_MUSIC),
+            SyntheticProvider(Provider.ITUNES),
+            SyntheticProvider(Provider.BANDCAMP),
+        ],
+        youtube_fallback=SyntheticProvider(Provider.YOUTUBE),
+        admit=app._admit_provider,
+        timeout_seconds=2,
+    )
     app.run_webhook()
 
 

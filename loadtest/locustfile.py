@@ -57,7 +57,7 @@ class BotUser(HttpUser):
             else:
                 response.failure(f"unexpected status {response.status_code}")
 
-    def _callback_data(self, user_id: int, action: str) -> str:
+    def _callback_data(self, user_id: int, action: str, source: str | None = None) -> str:
         for attempt in range(10):
             with self.client.get(
                 f"http://telegram-stub:8081/latest/{user_id}/{action}",
@@ -66,6 +66,9 @@ class BotUser(HttpUser):
                 timeout=2,
             ) as response:
                 if response.status_code == 200:
+                    if source is not None and f"[{source}]" not in str(response.json()["text"]):
+                        response.failure(f"missing {source} result")
+                        raise RuntimeError(f"missing {source} result")
                     response.success()
                     return str(response.json()["data"])
                 if response.status_code == 404:
@@ -89,6 +92,18 @@ class BotUser(HttpUser):
         )
         self._webhook(_message_update(user_id, query), "search/cold-or-hot")
         self._callback_data(user_id, "view")
+
+    @task(1)
+    @tag("catalog")
+    def catalog_routes(self) -> None:
+        for query, source in (
+            ("itunes sample", "itunes"),
+            ("bandcamp sample", "bandcamp"),
+            ("youtube fallback", "youtube"),
+        ):
+            user_id = next_id()
+            self._webhook(_message_update(user_id, query), f"search/{source}")
+            self._callback_data(user_id, "view", source)
 
     @task(1)
     @tag("security")
