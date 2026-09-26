@@ -1,78 +1,43 @@
-# архитектура музыкального бота
+# capacity and state model
 
-статус: рабочий проектный документ, 25 сентября 2026
+## load target
 
-## цель и профиль нагрузки
+15,000 incoming requests per second is an architectural ceiling, not a measured service level. The current Compose deployment has one bot, two media worker slots and single PostgreSQL, Redis and RabbitMQ instances. It does not provide host-level failover.
 
-бот принимает название песни, показывает приблизительные совпадения из youtube music, soundcloud и spotify, дает ссылку на трек и готовит mp3 по выбору пользователя. доступы к площадкам и необходимые согласования считаются внешней предпосылкой pet проекта
+At 15,000 search updates per second, a 100-per-second global cache-miss quota requires at least 99.33% cache hits before provider capacity is considered. Each miss can call three external catalogs. One bot process permits four concurrent calls per provider; a provider taking 500 ms would complete at most about eight calls per second in that process. Every accepted search also sends a Telegram response. Provider and Telegram quotas are independent of inbound webhook capacity.
 
-15 000 входящих запросов в секунду - верхняя архитектурная граница, а не результат текущего benchmark. запросы на поиск, callback и выдачу mp3 измеряются отдельно. при 15 000 уникальных поисков в секунду обращение к каждому из трех источников потребовало бы до 45 000 внешних вызовов в секунду. масштабирование приема webhook не повышает лимиты внешних api и telegram
+At 15,000 distinct Telegram users per second, the per-user one-hour quota creates about 54 million live hour keys. The current `redis-rate` has a 128 MiB `noeviction` limit, so that identity distribution cannot be served by this Compose design even if every query hits cache. The target requires an explicit user distribution, sharded or differently modeled counters, external quota agreements and a measured deployment. No 15,000 RPS service level is claimed.
 
-приоритет разработки - завершенный пользовательский сценарий, затем cache, admission control, замеры и масштабирование. узкие места определяются профилем реальных запросов. cpu-intensive обработка аудио работает в системном ffmpeg с libmp3lame; rapidfuzz использует нативное расширение c++
+The default download admission cap is 20 active jobs, two per user. Two worker slots and a 360-second hard task limit imply a worst-case throughput near 20 jobs per hour. The cap protects memory, disk and broker queues at the cost of rejecting excess downloads. More workers require measured storage, CPU and outbound capacity and a revised admission cap.
 
-## текущая схема
+## data and dispatch
 
-```text
-telegram -> aiogram polling или webhook -> pydantic validation
-                                   -> redis rate limiter
-                                   -> redis search cache -> global upstream quota
-                                   -> search service -> ytmusicapi
-                                                     -> soundcloud-v2
-                                                     -> spotipy
-                                   -> redis result session -> track card
+`download_jobs` has a unique request key, a validated track snapshot, status, attempt count, next dispatch time, retry availability and processing lease. `enqueue_download` takes a transaction-scoped advisory lock before checking the global and per-user active counts. A repeated callback returns the existing row. Beat sends one periodic task to the bounded `music-control` queue. The dedicated dispatcher selects due rows ordered by dispatch time with `FOR UPDATE SKIP LOCKED`, moves their next dispatch deadline and publishes IDs to `music-downloads`. The media worker locks a row to claim it, rejects an early duplicate while `available_at` is in the future and checks the attempt number before finishing or failing it. A separate periodic task removes at most 1,000 `sent` or `failed` rows older than seven days every ten seconds. Each status receives up to 500 deletions per pass, above the global admission rate of 20 per second under steady operation. Cleanup can lag after database downtime.
 
-download callback -> postgresql download_jobs -> rabbitmq -> celery worker
-celery worker -> yt-dlp -> ffmpeg/libmp3lame -> ffprobe -> telegram sendAudio
-celery beat -> повторная постановка зависших pending или processing заданий
-```
+The database row is a transactional outbox. A failed publish or a crash before publish leaves a row due again after 120 seconds. Broker delivery and Telegram `sendAudio` remain at least once. A successful Telegram send followed by a database failure can produce a duplicate after lease expiry. Telegram has no idempotency key for `sendAudio`; this cannot be removed by a local transaction.
 
-локальный docker compose запускает один polling процесс, postgresql, redis, rabbitmq, worker, beat и контур наблюдаемости. webhook включается отдельными переменными окружения и нужен для нескольких реплик за внешним tls ingress. grpc пока не вводится: внутри одного приложения он добавит сетевой вызов без независимого сервиса. httpx используется для загрузки обложки и отправки файла через telegram bot api
+## dependency failure behavior
 
-## библиотеки и реальные ограничения
+| Dependency | Behavior |
+|---|---|
+| Redis rate | Ingress and download admission fail closed; no in-memory replacement counter |
+| Redis cache | Search and callback sessions fail closed; an evicted session requires a new search |
+| PostgreSQL | Download admission fails closed; committed pending rows survive broker outage; sync worker and dispatcher calls have one-second pool, three-second connect and statement deadlines |
+| RabbitMQ | Beat feeds a four-message control queue; dispatcher retries due rows; media queue length 128 rejects overflow |
+| Search provider | Timed calls return partial results; all unavailable providers yield a busy response |
+| Telegram API | 429 and 5xx retry at most three attempts; uncertain transport outcome is recorded separately |
+| Container or host | Compose restarts a failed container, but a single host or datastore has no automatic failover |
 
-| компонент | роль | проверка |
-| --- | --- | --- |
-| aiogram 3.31.0 | telegram update routing | импорт и создание приложения на python 3.14 |
-| ytmusicapi 1.12.3 | поиск песен youtube music | импорт и парсинг fixture на python 3.14, живой запрос не проверен |
-| spotipy 2.26.0 | поиск метаданных spotify | импорт и парсинг fixture на python 3.14, нужны credentials |
-| soundcloud-v2 1.7.0 | поиск soundcloud | импорт на python 3.14, нужен client id |
-| yt-dlp 2026.8.19 | скачивание аудиопотока | проверены вызов и ограничения через test double, живой запрос не проверен |
-| ffmpeg и libmp3lame | кодирование mp3 и метаданные | пакет и проверка encoder включены в docker image; локально ffmpeg не установлен |
+The search handler does not query PostgreSQL. Download callbacks acquire one of eight database slots before status lookup; a full slot set returns busy after 100 ms. Async pool wait is one second, connect and command timeouts are three seconds, and individual status/enqueue operations have two- and three-second deadlines. Sync worker and dispatcher sessions cap pool wait at one second and connect and statement time at three seconds. Database degradation therefore consumes at most eight webhook handlers on this path. The current `/health` endpoint checks all datastores; an external ingress must choose its readiness policy with this partial-service behavior in mind.
 
-для результата spotify mp3 ищется по названию и исполнителю на youtube. это отдельный найденный источник; карточка явно сообщает об этом. поиск кандидата требует достаточного совпадения, иначе задание завершается ошибкой. spotipy сам не предоставляет аудиофайл
+## load methodology
 
-источники версий и api: [aiogram](https://pypi.org/project/aiogram/), [ytmusicapi](https://pypi.org/project/ytmusicapi/1.12.3/), [spotipy](https://pypi.org/project/spotipy/), [soundcloud-v2](https://pypi.org/project/soundcloud-v2/), [ffmpeg](https://www.ffmpeg.org/ffmpeg-all.html)
+The CI Locust smoke uses an isolated Compose overlay, a deterministic provider and a local Telegram Bot API stub. It verifies the webhook secret, hot search result buttons, callback replay and bounded active jobs without external calls. Random positive 63-bit IDs distinguish distributed generators; consumed stub callbacks bound its retained state. It measures an implementation path, not production provider limits, media delivery or 15,000 RPS.
 
-## вход и поиск
+A larger study must record workload mix, cache-hit ratio, unique queries, provider latency, Telegram outbound rate, p50/p95/p99 webhook latency, HTTP and domain errors, active handlers, thread occupancy, Redis memory and evictions, PostgreSQL pool wait and active connections, RabbitMQ ready/unacknowledged messages, worker duration, cgroup RSS and CPU throttling. Run cold-cache, synchronized cache expiry, write bursts and Redis/RabbitMQ degradation separately. Distributed Locust generators need their own CPU and network measurements so generator saturation is not attributed to the bot. A production claim requires repeated measurements and the external platforms' actual quotas.
 
-1. обработчик принимает текст только в личном чате; стикеры, gif, фото и другие типы не попадают в поиск
-2. pydantic ограничивает длину запроса 2-100 символами, нормализует пробелы, отклоняет url, emoji, управляющие символы и непредусмотренную пунктуацию. поля ответов площадок приводятся к typed модели Track
-3. redis lua token bucket дает 3 поиска за 10 секунд и 30 за час на пользователя, а также 10 callback за 10 секунд. общий token bucket ограничивает cache miss до 100 upstream поисков в секунду для всех реплик; предел настраивается через env. значения являются стартовой конфигурацией для pet запуска
-4. redis cache на 60 секунд хранит результаты для нормализованного запроса; ключ содержит hash, а не текст. три синхронные библиотеки вызываются в потоках с semaphore на источник и deadline. отказ одного источника дает частичный результат. rapidfuzz ранжирует ограниченный список по названию и исполнителю
-5. redis хранит результат 5 минут под случайным коротким token; callback содержит token и номер строки, а не url. при выборе проверяются владелец сессии и индекс
+## remaining operational limits
 
-общий quota на cache miss ограничивает суммарные внешние запросы нескольких webhook реплик, но не учитывает разные лимиты площадок и не объединяет параллельные cache miss с одинаковым названием. поэтому 15 000 rps пока является только требованием к следующему нагрузочному этапу. при потоке уникальных запросов выше quota бот возвращает понятное сообщение о перегрузке
+The official provider libraries are imported and tested against fixtures on Python 3.14; live catalog and download behavior needs credentials and permitted test tracks. SoundCloud uses an unofficial API and can change independently. yt-dlp requires updates when YouTube changes extraction. No local Docker daemon is available on the audit workstation; GitHub Actions runs the container checks. The Compose backend remains a single-failure domain until a separate deployment adds managed database, Redis and broker failover.
 
-## выдача mp3 и состояние
-
-таблица download_jobs содержит id, уникальный request_key, user_id, chat_id, исходный Track, status, число попыток, lease_until, error_code, telegram file_id и временные метки. уникальный ключ объединяет повторный callback. postgresql хранит переходы состояния в коротких транзакциях; внешние запросы выполняются после commit
-
-worker получает источник через yt-dlp, отвергает live и треки длиннее 15 минут, ограничивает фактически загруженный исходный файл 100 мб и обложку 2 мб. ffmpeg кодирует с libmp3lame до 192 кбит/с, добавляет title, artist и доступную обложку. ffprobe подтверждает codec mp3. результат ограничен 50 мб перед отправкой telegram. временный каталог удаляется после задания
-
-celery получает задания через rabbitmq. worker берет lease длиннее шестиминутного hard time limit; beat повторно ставит старые pending и истекшие processing задания. номер попытки защищает статус от записи устаревшего worker. доставка имеет семантику at least once. если telegram принял файл, а сохранение статуса в postgresql не удалось, повторная выдача возможна. для строгого исключения этого случая нужна внешняя idempotency поддержка telegram, которой в данном api нет
-
-## эксплуатация и ci
-
-ci на python 3.14 запускает ruff, strict mypy, pytest, offline проверку alembic migration, проверку compose, сборку image и smoke import из контейнера. отдельный job поднимает postgresql, redis и rabbitmq, применяет миграцию и проверяет конкурентную постановку задания, claim с блокировкой строки, fencing попыток, атомарный token bucket и публикацию повторного задания в broker. docker image включает системный ffmpeg и проверяет наличие libmp3lame при сборке. docker compose проверен синтаксически локально; daemon в текущем окружении не запущен, поэтому локальный контейнерный smoke test остается открытым
-
-prometheus забирает метрики bot: число запросов и отказов по исходам, cache hit, latency поиска и площадок, постановку mp3 в очередь. grafana получает prometheus и loki как источники и готовый dashboard. alloy читает логи контейнеров bot, worker и beat через локальный docker socket; приложение пишет json логи без названий треков и токена telegram. httpx и aiogram.event info логи отключены, токен дополнительно удаляется formatter. docker ограничивает каждый контейнерный лог тремя файлами по 10 мб, loki хранит логи 7 дней. метрики worker, глубина очереди rabbitmq и алерты пока не настроены. grafana доступна только через localhost с отдельным паролем из env
-
-следующие этапы:
-
-1. live smoke tests трех площадок с тестовыми credentials и отдельным разрешенным аудио fixture
-2. интеграционный тест повторной доставки при отказе брокера
-3. метрики worker, backlog rabbitmq, время конвертации, отправка telegram и алерты по эксплуатационным порогам
-4. k6 профиль с синтетическими провайдерами на 15 000 входящих rps, затем отдельный профиль с реальными квотами источников
-5. повторный adversarial audit после интеграционного контура
-
-каждый этап заканчивается локальной проверкой и тематическим commit в dev. инфраструктура расширяется по результатам измерений
+Telegram can replay a search update if its webhook acknowledgement is lost after the bot sends a result. The handler does not deduplicate `update_id`; the replay may send another result card and spend another rate token. Download callbacks use a stable database request key. Failure notifications are best effort: a worker can terminate after committing `failed` and before Telegram accepts `sendMessage`.
