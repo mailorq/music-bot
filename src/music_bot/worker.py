@@ -22,8 +22,8 @@ from music_bot.models import Track
 from music_bot.queue import create_celery
 
 logger = logging.getLogger(__name__)
-configure_logging()
 settings = Settings()
+configure_logging(settings.bot_token.get_secret_value())
 celery_app = create_celery(settings.rabbitmq_url)
 celery_app.conf.beat_schedule = {
     "recover-downloads": {

@@ -250,8 +250,8 @@ class MusicBot:
 
 
 def run() -> None:
-    configure_logging()
     settings = Settings()
+    configure_logging(settings.bot_token.get_secret_value())
     start_metrics(settings.metrics_port)
     app = MusicBot(settings)
     if settings.webhook_base_url is not None:

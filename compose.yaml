@@ -12,16 +12,24 @@ x-app-env: &app-env
   WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
   METRICS_PORT: 9100
 
+x-logging: &bounded-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-app: &app
   build: .
   environment: *app-env
   labels:
     music.bot.logs: "true"
+  logging: *bounded-logging
   restart: unless-stopped
 
 services:
   postgres:
     image: postgres:18-alpine
+    logging: *bounded-logging
     environment:
       POSTGRES_DB: music
       POSTGRES_USER: music
@@ -36,6 +44,7 @@ services:
 
   redis:
     image: redis:8-alpine
+    logging: *bounded-logging
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -44,6 +53,7 @@ services:
 
   rabbitmq:
     image: rabbitmq:4-management-alpine
+    logging: *bounded-logging
     environment:
       RABBITMQ_DEFAULT_USER: music
       RABBITMQ_DEFAULT_PASS: music
@@ -99,6 +109,7 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.13.3
+    logging: *bounded-logging
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -107,6 +118,7 @@ services:
 
   loki:
     image: grafana/loki:3.6.4
+    logging: *bounded-logging
     command: ["-config.file=/etc/loki/loki.yml"]
     volumes:
       - ./observability/loki.yml:/etc/loki/loki.yml:ro
@@ -115,6 +127,7 @@ services:
 
   alloy:
     image: grafana/alloy:v1.19.1
+    logging: *bounded-logging
     command: ["run", "--storage.path=/var/lib/alloy", "/etc/alloy/config.alloy"]
     volumes:
       - ./observability/alloy.alloy:/etc/alloy/config.alloy:ro
@@ -126,6 +139,7 @@ services:
 
   grafana:
     image: grafana/grafana:13.2.0
+    logging: *bounded-logging
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set grafana admin password}
     ports:

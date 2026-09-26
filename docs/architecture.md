@@ -15,6 +15,7 @@
 ```text
 telegram -> aiogram polling или webhook -> pydantic validation
                                    -> redis rate limiter
+                                   -> redis search cache -> global upstream quota
                                    -> search service -> ytmusicapi
                                                      -> soundcloud-v2
                                                      -> spotipy
@@ -64,7 +65,7 @@ celery получает задания через rabbitmq. worker берет le
 
 ci на python 3.14 запускает ruff, strict mypy, pytest, offline проверку alembic migration, проверку compose, сборку image и smoke import из контейнера. docker image включает системный ffmpeg и проверяет наличие libmp3lame при сборке. docker compose проверен синтаксически локально; daemon в текущем окружении не запущен, поэтому локальный контейнерный smoke test остается открытым
 
-prometheus забирает метрики bot: число запросов и отказов по исходам, latency поиска и площадок, постановку mp3 в очередь. grafana получает prometheus и loki как источники и готовый dashboard. alloy читает логи контейнеров bot, worker и beat через локальный docker socket; приложение пишет json логи без названий треков и токена telegram. метрики worker, глубина очереди rabbitmq и алерты пока не настроены. grafana доступна только через localhost с отдельным паролем из env
+prometheus забирает метрики bot: число запросов и отказов по исходам, cache hit, latency поиска и площадок, постановку mp3 в очередь. grafana получает prometheus и loki как источники и готовый dashboard. alloy читает логи контейнеров bot, worker и beat через локальный docker socket; приложение пишет json логи без названий треков и токена telegram. httpx и aiogram.event info логи отключены, токен дополнительно удаляется formatter. docker ограничивает каждый контейнерный лог тремя файлами по 10 мб, loki хранит логи 7 дней. метрики worker, глубина очереди rabbitmq и алерты пока не настроены. grafana доступна только через localhost с отдельным паролем из env
 
 следующие этапы:
 
@@ -72,6 +73,6 @@ prometheus забирает метрики bot: число запросов и �
 2. интеграционные тесты postgresql, redis и rabbitmq, включая повторную доставку и отказ брокера
 3. метрики worker, backlog rabbitmq, время конвертации, отправка telegram и алерты по эксплуатационным порогам
 4. k6 профиль с синтетическими провайдерами на 15 000 входящих rps, затем отдельный профиль с реальными квотами источников
-5. независимый adversarial auditor текущего кода и повторный аудит после интеграционного контура
+5. повторный adversarial audit после интеграционного контура
 
 каждый этап заканчивается локальной проверкой и тематическим commit в dev. инфраструктура расширяется по результатам измерений
