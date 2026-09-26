@@ -148,5 +148,7 @@ jobs:
       - run: |
           active=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) between 1 and 20 from download_jobs")
           test "$active" = t
+      - if: failure()
+        run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest logs --no-color --tail=100 bot telegram-stub
       - if: always()
         run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest down --volumes --remove-orphans

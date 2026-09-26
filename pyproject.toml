@@ -46,6 +46,7 @@ packages = ["src/music_bot"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 markers = ["integration: tests requiring postgresql or redis services"]
 

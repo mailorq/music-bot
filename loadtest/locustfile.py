@@ -52,8 +52,28 @@ class BotUser(HttpUser):
             catch_response=True,
             timeout=10,
         ) as response:
-            if response.status_code != (200 if secret == _secret else 401):
+            if response.status_code == (200 if secret == _secret else 401):
+                response.success()
+            else:
                 response.failure(f"unexpected status {response.status_code}")
+
+    def _callback_data(self, user_id: int, action: str) -> str:
+        for _ in range(10):
+            with self.client.get(
+                f"http://telegram-stub:8081/latest/{user_id}/{action}",
+                name="stub/latest",
+                catch_response=True,
+                timeout=2,
+            ) as response:
+                if response.status_code == 200:
+                    response.success()
+                    return str(response.json()["data"])
+                if response.status_code == 404:
+                    response.success()
+                else:
+                    response.failure(f"unexpected status {response.status_code}")
+            time.sleep(0.1)
+        raise RuntimeError(f"{action} callback was not captured")
 
     @task(8)
     @tag("read")
@@ -81,17 +101,9 @@ class BotUser(HttpUser):
     def replay_download(self) -> None:
         user_id = 30_000_000 + next(_sequence)
         self._webhook(_message_update(user_id, "Oasis Wonderwall"), "search/before-download")
-        data = None
-        for _ in range(10):
-            response = self.client.get(
-                f"http://telegram-stub:8081/latest/{user_id}", name="stub/latest", timeout=2
-            )
-            if response.status_code == 200:
-                data = response.json()["data"]
-                break
-            time.sleep(0.1)
-        if data is None:
-            raise RuntimeError("callback was not captured")
-        payload = _callback_update(user_id, data)
+        view = self._callback_data(user_id, "view")
+        self._webhook(_callback_update(user_id, view), "result/view")
+        download = self._callback_data(user_id, "download")
+        payload = _callback_update(user_id, download)
         self._webhook(payload, "download/first")
         self._webhook(payload, "download/replay")

@@ -4,8 +4,18 @@ from time import time
 
 from aiohttp import web
 
-latest: dict[int, str] = {}
+latest: dict[int, dict[str, str]] = {}
 calls: Counter[str] = Counter()
+
+
+def record_callbacks(chat_id: int, markup: str) -> None:
+    buttons = json.loads(markup).get("inline_keyboard", [])
+    for row in buttons:
+        for button in row:
+            data = button.get("callback_data", "")
+            action = data.partition(":")[0]
+            if action in {"view", "download"}:
+                latest.setdefault(chat_id, {})[action] = data
 
 
 async def api(request: web.Request) -> web.Response:
@@ -20,13 +30,7 @@ async def api(request: web.Request) -> web.Response:
         chat_id = int(str(form["chat_id"]))
         markup = form.get("reply_markup")
         if isinstance(markup, str):
-            buttons = json.loads(markup).get("inline_keyboard", [])
-            for row in buttons:
-                for button in row:
-                    data = button.get("callback_data", "")
-                    if data.startswith("download:"):
-                        latest[chat_id] = data
-                        break
+            record_callbacks(chat_id, markup)
         return web.json_response(
             {
                 "ok": True,
@@ -43,7 +47,8 @@ async def api(request: web.Request) -> web.Response:
 
 async def latest_callback(request: web.Request) -> web.Response:
     user_id = int(request.match_info["user_id"])
-    data = latest.get(user_id)
+    action = request.match_info["action"]
+    data = latest.get(user_id, {}).get(action)
     return web.json_response({"data": data}, status=200 if data is not None else 404)
 
 
@@ -57,7 +62,7 @@ async def stats(_: web.Request) -> web.Response:
 
 app = web.Application(client_max_size=64 * 1024)
 app.router.add_post("/bot{token}/{method}", api)
-app.router.add_get("/latest/{user_id}", latest_callback)
+app.router.add_get("/latest/{user_id}/{action}", latest_callback)
 app.router.add_get("/health", health)
 app.router.add_get("/stats", stats)
 
