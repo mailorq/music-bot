@@ -1,3 +1,4 @@
+import re
 import subprocess
 from pathlib import Path
 from typing import Any, cast
@@ -37,6 +38,7 @@ class Mp3Downloader:
             "retries": 2,
             "fragment_retries": 2,
             "max_filesize": _MAX_SOURCE_BYTES,
+            "external_downloader_args": {"ffmpeg_o": ["-fs", str(_MAX_SOURCE_BYTES)]},
             "concurrent_fragment_downloads": 1,
             "progress_hooks": [self._enforce_source_size],
             "cachedir": False,
@@ -52,8 +54,10 @@ class Mp3Downloader:
                 if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}:
                     raise DownloadError("live audio is not supported")
                 webpage_url = info.get("webpage_url")
-                if not isinstance(webpage_url, str):
-                    raise DownloadError("source url is missing")
+                if not isinstance(webpage_url, str) or not self._valid_source_url(
+                    track, webpage_url
+                ):
+                    raise DownloadError("invalid source url")
                 downloaded = ydl.extract_info(webpage_url, download=True)
                 download_info = _single_info(downloaded)
                 source = Path(ydl.prepare_filename(download_info)).resolve()
@@ -67,6 +71,48 @@ class Mp3Downloader:
 
         artwork = self._download_artwork(track.artwork_url, directory)
         output = directory / "track.mp3"
+        try:
+            self._convert(source, output, track, artwork)
+        except subprocess.CalledProcessError:
+            if artwork is None:
+                raise DownloadError("audio conversion failed") from None
+            try:
+                self._convert(source, output, track, None)
+            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                raise DownloadError("audio conversion failed") from error
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise DownloadError("audio conversion failed") from error
+        try:
+            probe = subprocess.run(
+                [
+                    self._ffprobe_path,
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file,pipe",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=codec_name",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(output),
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            raise DownloadError("audio verification failed") from error
+        if probe.stdout.strip() != "mp3" or not output.is_file() or output.stat().st_size == 0:
+            raise DownloadError("invalid mp3 output")
+        if output.stat().st_size > 50 * 1024 * 1024:
+            raise DownloadError("mp3 exceeds telegram size limit")
+        return output
+
+    def _convert(self, source: Path, output: Path, track: Track, artwork: Path | None) -> None:
         command = [
             self._ffmpeg_path,
             "-hide_banner",
@@ -74,11 +120,13 @@ class Mp3Downloader:
             "error",
             "-nostdin",
             "-y",
+            "-protocol_whitelist",
+            "file,pipe",
             "-i",
             str(source),
         ]
         if artwork is not None:
-            command.extend(["-i", str(artwork)])
+            command.extend(["-protocol_whitelist", "file,pipe", "-i", str(artwork)])
         command.extend(["-map", "0:a:0"])
         if artwork is not None:
             command.extend(["-map", "1:v:0", "-c:v", "mjpeg", "-disposition:v", "attached_pic"])
@@ -100,36 +148,37 @@ class Mp3Downloader:
                 f"artist={track.artist}",
                 "-f",
                 "mp3",
+                "-fs",
+                str(50 * 1024 * 1024),
                 str(output),
             ]
         )
+        subprocess.run(
+            command,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+        )
+
+    @staticmethod
+    def _valid_source_url(track: Track, url: str) -> bool:
+        parsed = urlparse(url)
+        hosts = {
+            Provider.YOUTUBE_MUSIC: {"music.youtube.com", "www.youtube.com", "youtube.com"},
+            Provider.SOUNDCLOUD: {"soundcloud.com", "www.soundcloud.com"},
+            Provider.SPOTIFY: {"music.youtube.com", "www.youtube.com", "youtube.com"},
+        }
         try:
-            subprocess.run(command, check=True, capture_output=True, timeout=120)
-            probe = subprocess.run(
-                [
-                    self._ffprobe_path,
-                    "-v",
-                    "error",
-                    "-select_streams",
-                    "a:0",
-                    "-show_entries",
-                    "stream=codec_name",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                    str(output),
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=15,
+            return (
+                parsed.scheme == "https"
+                and parsed.hostname in hosts[track.provider]
+                and parsed.port is None
+                and parsed.username is None
+                and parsed.password is None
             )
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-            raise DownloadError("audio conversion failed") from error
-        if probe.stdout.strip() != "mp3" or not output.is_file() or output.stat().st_size == 0:
-            raise DownloadError("invalid mp3 output")
-        if output.stat().st_size > 50 * 1024 * 1024:
-            raise DownloadError("mp3 exceeds telegram size limit")
-        return output
+        except ValueError:
+            return False
 
     def _source_url(self, track: Track) -> str:
         if track.provider is not Provider.SPOTIFY:
@@ -145,15 +194,24 @@ class Mp3Downloader:
         candidates = [item for item in raw["entries"] if isinstance(item, dict)]
         if not candidates:
             raise DownloadError("no matching audio source")
+        query_words = set(re.findall(r"\w+", f"{track.artist} {track.title}".casefold()))
+        blocked = {"karaoke", "instrumental", "cover", "live"} - query_words
+        candidates = [
+            item
+            for item in candidates
+            if not blocked.intersection(re.findall(r"\w+", str(item.get("title", "")).casefold()))
+        ]
+        if not candidates:
+            raise DownloadError("no matching audio source")
         best = max(
             candidates,
-            key=lambda item: fuzz.token_set_ratio(
+            key=lambda item: fuzz.token_sort_ratio(
                 f"{track.artist} {track.title}", str(item.get("title", ""))
             ),
         )
-        score = fuzz.token_set_ratio(f"{track.artist} {track.title}", str(best.get("title", "")))
+        score = fuzz.token_sort_ratio(f"{track.artist} {track.title}", str(best.get("title", "")))
         webpage_url = best.get("webpage_url")
-        if score < 70 or not isinstance(webpage_url, str):
+        if score < 75 or not isinstance(webpage_url, str):
             raise DownloadError("no matching audio source")
         host = urlparse(webpage_url).hostname
         if urlparse(webpage_url).scheme != "https" or host not in {

@@ -31,6 +31,13 @@ jobs:
       - run: python -m json.tool observability/grafana/music-bot.json > /dev/null
       - run: docker build --tag music-bot:ci .
       - run: docker run --rm --entrypoint python -e BOT_TOKEN=123456:testtoken music-bot:ci -c "import music_bot.main; import music_bot.worker"
+      - run: >-
+          docker run --rm --entrypoint sh music-bot:ci -ec
+          'deno --version && python -c "import yt_dlp_ejs" &&
+          ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=440:duration=1
+          -c:a libmp3lame -f mp3 /tmp/check.mp3 &&
+          test "$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name
+          -of default=noprint_wrappers=1:nokey=1 /tmp/check.mp3)" = mp3'
 
   integration:
     runs-on: ubuntu-latest

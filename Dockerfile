@@ -1,4 +1,5 @@
 FROM ghcr.io/astral-sh/uv:0.12.18 AS uv
+FROM denoland/deno:bin-2.9.7 AS deno
 
 FROM python:3.14-slim AS builder
 COPY --from=uv /uv /uvx /bin/
@@ -9,9 +10,11 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.14-slim
+COPY --from=deno /deno /usr/local/bin/deno
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libmp3lame \
+    && deno --version \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 app
 WORKDIR /app

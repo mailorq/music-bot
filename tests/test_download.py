@@ -29,6 +29,9 @@ def test_download_uses_native_mp3_encoder(monkeypatch: pytest.MonkeyPatch, tmp_p
     class FakeYdl:
         def __init__(self, options: dict[str, Any]) -> None:
             self.path = tmp_path / "source.webm"
+            assert options["external_downloader_args"] == {
+                "ffmpeg_o": ["-fs", str(100 * 1024 * 1024)]
+            }
 
         def __enter__(self) -> FakeYdl:
             return self
@@ -59,6 +62,7 @@ def test_download_uses_native_mp3_encoder(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert output.name == "track.mp3"
     assert "libmp3lame" in calls[0]
     assert "-f" in calls[0]
+    assert "file,pipe" in calls[0]
     assert calls[1][0] == "ffprobe"
 
 
@@ -109,6 +113,97 @@ def test_spotify_source_requires_matching_title(monkeypatch: pytest.MonkeyPatch)
 
     with pytest.raises(download.DownloadError, match="matching"):
         download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
+
+
+def test_spotify_source_rejects_karaoke_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+            return {
+                "entries": [
+                    {
+                        "title": "Oasis Wonderwall karaoke instrumental",
+                        "webpage_url": "https://www.youtube.com/watch?v=sample",
+                    }
+                ]
+            }
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+    with pytest.raises(download.DownloadError, match="matching"):
+        download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
+
+
+def test_download_rejects_untrusted_extractor_url(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+            assert not download
+            return {"webpage_url": "http://169.254.169.254/latest/meta-data/", "duration": 259}
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+    with pytest.raises(download.DownloadError, match="source url"):
+        download.Mp3Downloader().download(_track(), tmp_path)
+
+
+def test_invalid_cover_retries_conversion_without_cover(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+            if download:
+                (tmp_path / "source.webm").write_bytes(b"audio")
+            return {"webpage_url": url, "duration": 60}
+
+        def prepare_filename(self, info: dict[str, Any]) -> str:
+            return str(tmp_path / "source.webm")
+
+    artwork = tmp_path / "artwork"
+    artwork.write_bytes(b"invalid image")
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[0] == "ffprobe":
+            return subprocess.CompletedProcess(command, 0, stdout="mp3\n")
+        calls.append(command)
+        if str(artwork) in command:
+            raise subprocess.CalledProcessError(1, command)
+        Path(command[-1]).write_bytes(b"mp3")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+    monkeypatch.setattr(download.subprocess, "run", fake_run)
+    monkeypatch.setattr(download.Mp3Downloader, "_download_artwork", lambda *args: artwork)
+
+    assert download.Mp3Downloader().download(_track(), tmp_path).name == "track.mp3"
+    assert len(calls) == 2
+    assert str(artwork) not in calls[1]
 
 
 def test_download_stops_oversized_stream_without_content_length(
