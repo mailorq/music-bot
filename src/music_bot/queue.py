@@ -24,6 +24,12 @@ def create_celery(broker_url: str) -> Celery:
                 routing_key="music-downloads",
                 queue_arguments={"x-max-length": 128, "x-overflow": "reject-publish"},
             ),
+            Queue(
+                "music-control",
+                Exchange("music-control"),
+                routing_key="music-control",
+                queue_arguments={"x-max-length": 4, "x-overflow": "drop-head"},
+            ),
         ),
         worker_hijack_root_logger=False,
     )

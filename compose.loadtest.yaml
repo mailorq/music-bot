@@ -43,6 +43,9 @@ services:
       BOT_TOKEN: 123456:testtoken
     networks: !override [backend, loadtest]
 
+  dispatcher:
+    profiles: [delivery]
+
   beat:
     profiles: [delivery]
 
@@ -65,6 +68,7 @@ services:
       - "1"
     environment:
       LOAD_PROFILE: ${LOAD_PROFILE:-hot}
+      PYTHONPATH: /mnt
     volumes:
       - ./loadtest:/mnt/locust:ro
     networks: [loadtest]

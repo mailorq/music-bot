@@ -52,8 +52,9 @@ jobs:
           REDIS_CACHE_PASSWORD: test-cache
           GRAFANA_ADMIN_PASSWORD: test-grafana
         run: |
-          docker compose up --build -d worker beat redis-rate redis-cache
+          docker compose up --build -d worker dispatcher beat redis-rate redis-cache
           docker compose exec -T worker sh -ec 'test "$(id -u)" = 10001 && test -w /tmp && test -w /var/log/music-bot && test ! -e /var/run/docker.sock'
+          docker compose exec -T dispatcher sh -ec 'test "$(id -u)" = 10001 && test -w /tmp'
           docker compose exec -T beat sh -ec 'test "$(id -u)" = 10001 && test -w /tmp'
       - name: stop compose smoke
         if: always()

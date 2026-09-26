@@ -1,6 +1,7 @@
 import asyncio
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import delete, select, update
@@ -15,6 +16,7 @@ from music_bot.db import (
     enqueue_download,
     fail_download,
     finish_download,
+    purge_terminal_downloads,
 )
 from music_bot.models import Provider, Track
 
@@ -111,13 +113,63 @@ async def test_user_backlog_limit_and_retryable_failure() -> None:
         assert claimed is not None
         with sync_sessions() as session:
             assert fail_download(
-                session, first.id, claimed.attempts, "telegram_transient", retry_delay_seconds=1
+                session, first.id, claimed.attempts, "telegram_transient", retry_delay_seconds=300
             )
+        with sync_sessions() as session:
+            assert claim_download(session, first.id) is None
+        with sync_sessions() as session:
+            assert first.id not in due_downloads(session)
         async with async_sessions() as session:
             job = await session.get(DownloadJob, first.id)
             assert job is not None
             assert job.status == "pending"
             assert job.next_dispatch_at > job.updated_at
+            assert job.available_at == job.next_dispatch_at
+    finally:
+        async with async_sessions.begin() as session:
+            await session.execute(delete(DownloadJob).where(DownloadJob.request_key.in_(keys)))
+        await engine.dispose()
+        sync_sessions.kw["bind"].dispose()
+
+
+async def test_purge_only_expired_terminal_jobs() -> None:
+    async_sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
+    sync_sessions = create_sync_sessions(os.environ["TEST_DATABASE_SYNC_URL"])
+    keys = [uuid.uuid4().hex for _ in range(4)]
+    try:
+        jobs = [
+            await enqueue_download(async_sessions, key, 200 + index, 200 + index, _track())
+            for index, key in enumerate(keys)
+        ]
+        old = datetime.now(UTC) - timedelta(days=8)
+        async with async_sessions.begin() as session:
+            await session.execute(
+                update(DownloadJob)
+                .where(DownloadJob.id == jobs[0].id)
+                .values(status="sent", updated_at=old)
+            )
+            await session.execute(
+                update(DownloadJob)
+                .where(DownloadJob.id == jobs[1].id)
+                .values(status="failed", updated_at=old)
+            )
+            await session.execute(
+                update(DownloadJob)
+                .where(DownloadJob.id == jobs[2].id)
+                .values(status="pending", updated_at=old)
+            )
+            await session.execute(
+                update(DownloadJob).where(DownloadJob.id == jobs[3].id).values(status="sent")
+            )
+        with sync_sessions() as session:
+            assert purge_terminal_downloads(session) == 2
+        async with async_sessions() as session:
+            remaining = set(
+                await session.scalars(
+                    select(DownloadJob.id).where(DownloadJob.request_key.in_(keys))
+                )
+            )
+            assert remaining == {jobs[2].id, jobs[3].id}
     finally:
         async with async_sessions.begin() as session:
             await session.execute(delete(DownloadJob).where(DownloadJob.request_key.in_(keys)))

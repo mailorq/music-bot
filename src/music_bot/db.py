@@ -10,6 +10,7 @@ from sqlalchemy import (
     Integer,
     String,
     create_engine,
+    delete,
     func,
     select,
     text,
@@ -30,6 +31,7 @@ from music_bot.models import Track
 _DOWNLOAD_LEASE_SECONDS = DOWNLOAD_TASK_TIME_LIMIT_SECONDS + 120
 _MAX_ACTIVE_DOWNLOADS = 20
 _MAX_USER_ACTIVE_DOWNLOADS = 2
+_TERMINAL_RETENTION = timedelta(days=7)
 
 
 class DownloadQueueFull(Exception):
@@ -53,6 +55,7 @@ class DownloadJob(Base):
         CheckConstraint("attempts >= 0"),
         Index("ix_download_jobs_status_created", "status", "created_at"),
         Index("ix_download_jobs_status_dispatch", "status", "next_dispatch_at"),
+        Index("ix_download_jobs_status_updated", "status", "updated_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -66,6 +69,7 @@ class DownloadJob(Base):
     error_code: Mapped[str | None] = mapped_column(String(64))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     next_dispatch_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -100,6 +104,7 @@ async def enqueue_download(
             status="pending",
             attempts=0,
             next_dispatch_at=now,
+            available_at=now,
             created_at=now,
             updated_at=now,
         )
@@ -133,6 +138,8 @@ def claim_download(session: Session, job_id: uuid.UUID) -> DownloadJob | None:
     with session.begin():
         job = session.get(DownloadJob, job_id, with_for_update=True)
         if job is None or job.status in {"sent", "failed"}:
+            return None
+        if job.status == "pending" and job.available_at > now:
             return None
         if job.status == "processing" and job.lease_until is not None and job.lease_until > now:
             return None
@@ -178,7 +185,8 @@ def fail_download(
         job.lease_until = None
         job.updated_at = datetime.now(UTC)
         if retry and retry_delay_seconds is not None:
-            job.next_dispatch_at = job.updated_at + timedelta(seconds=retry_delay_seconds)
+            job.available_at = job.updated_at + timedelta(seconds=retry_delay_seconds)
+            job.next_dispatch_at = job.available_at
         return retry
 
 
@@ -190,7 +198,7 @@ def due_downloads(session: Session, limit: int = 100) -> list[uuid.UUID]:
             .where(
                 DownloadJob.next_dispatch_at <= now,
                 (
-                    (DownloadJob.status == "pending")
+                    ((DownloadJob.status == "pending") & (DownloadJob.available_at <= now))
                     | ((DownloadJob.status == "processing") & (DownloadJob.lease_until < now))
                 ),
             )
@@ -205,6 +213,24 @@ def due_downloads(session: Session, limit: int = 100) -> list[uuid.UUID]:
                 .values(next_dispatch_at=now + timedelta(seconds=120))
             )
     return list(ids)
+
+
+def purge_terminal_downloads(session: Session, limit: int = 1000) -> int:
+    cutoff = datetime.now(UTC) - _TERMINAL_RETENTION
+    removed = 0
+    with session.begin():
+        for status in ("sent", "failed"):
+            ids = session.scalars(
+                select(DownloadJob.id)
+                .where(DownloadJob.status == status, DownloadJob.updated_at < cutoff)
+                .order_by(DownloadJob.updated_at)
+                .limit(limit // 2)
+                .with_for_update(skip_locked=True)
+            ).all()
+            if ids:
+                session.execute(delete(DownloadJob).where(DownloadJob.id.in_(ids)))
+                removed += len(ids)
+    return removed
 
 
 async def get_download_status(

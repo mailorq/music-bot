@@ -15,6 +15,7 @@ from music_bot.db import (
     due_downloads,
     fail_download,
     finish_download,
+    purge_terminal_downloads,
 )
 from music_bot.download import Mp3Downloader
 from music_bot.logging_config import configure_logging
@@ -29,7 +30,13 @@ celery_app.conf.beat_schedule = {
     "dispatch-downloads": {
         "task": "music_bot.dispatch_downloads",
         "schedule": 1.0,
-    }
+        "options": {"queue": "music-control"},
+    },
+    "purge-downloads": {
+        "task": "music_bot.purge_downloads",
+        "schedule": 60.0,
+        "options": {"queue": "music-control"},
+    },
 }
 sessions = create_sync_sessions(settings.database_sync_url)
 
@@ -158,5 +165,13 @@ def dispatch_downloads() -> None:
             )
 
 
+def purge_downloads() -> None:
+    with sessions() as session:
+        removed = purge_terminal_downloads(session)
+    if removed:
+        logger.info("expired download jobs removed", extra={"count": removed})
+
+
 celery_app.task(name="music_bot.download")(run_download)
 celery_app.task(name="music_bot.dispatch_downloads")(dispatch_downloads)
+celery_app.task(name="music_bot.purge_downloads")(purge_downloads)

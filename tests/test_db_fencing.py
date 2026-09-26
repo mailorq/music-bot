@@ -18,6 +18,8 @@ def _claimed_job() -> DownloadJob:
         track_data={},
         status="processing",
         attempts=2,
+        available_at=now,
+        next_dispatch_at=now,
         created_at=now,
         updated_at=now,
     )
