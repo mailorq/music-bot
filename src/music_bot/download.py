@@ -1,3 +1,4 @@
+import math
 import re
 import subprocess
 from pathlib import Path
@@ -5,7 +6,6 @@ from typing import Any, cast
 from urllib.parse import urlparse
 
 import httpx
-from rapidfuzz import fuzz
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
@@ -49,7 +49,13 @@ class Mp3Downloader:
                 raw_info = ydl.extract_info(source_url, download=False)
                 info = _single_info(raw_info)
                 duration = info.get("duration")
-                if isinstance(duration, (int, float)) and duration > _MAX_AUDIO_SECONDS:
+                if (
+                    isinstance(duration, bool)
+                    or not isinstance(duration, (int, float))
+                    or not math.isfinite(duration)
+                    or duration <= 0
+                    or duration > _MAX_AUDIO_SECONDS
+                ):
                     raise DownloadError("track exceeds duration limit")
                 if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}:
                     raise DownloadError("live audio is not supported")
@@ -194,28 +200,37 @@ class Mp3Downloader:
         candidates = [item for item in raw["entries"] if isinstance(item, dict)]
         if not candidates:
             raise DownloadError("no matching audio source")
-        query_words = set(re.findall(r"\w+", f"{track.artist} {track.title}".casefold()))
-        blocked = {"karaoke", "instrumental", "cover", "live"} - query_words
-        candidates = [
+        expected = sorted(re.findall(r"\w+", f"{track.artist} {track.title}".casefold()))
+        presentation = {
+            "official",
+            "music",
+            "audio",
+            "video",
+            "visualizer",
+            "lyric",
+            "lyrics",
+            "hd",
+            "hq",
+        }
+        ignored = presentation - set(expected)
+        matches = [
             item
             for item in candidates
-            if not blocked.intersection(re.findall(r"\w+", str(item.get("title", "")).casefold()))
+            if isinstance(item.get("title"), str)
+            and sorted(
+                word for word in re.findall(r"\w+", item["title"].casefold()) if word not in ignored
+            )
+            == expected
         ]
-        if not candidates:
+        if not matches:
             raise DownloadError("no matching audio source")
-        best = max(
-            candidates,
-            key=lambda item: fuzz.token_sort_ratio(
-                f"{track.artist} {track.title}", str(item.get("title", ""))
-            ),
-        )
-        score = fuzz.token_sort_ratio(f"{track.artist} {track.title}", str(best.get("title", "")))
-        webpage_url = best.get("webpage_url")
-        if score < 75 or not isinstance(webpage_url, str):
-            raise DownloadError("no matching audio source")
-        if not self._valid_source_url(track, webpage_url):
+        for item in matches:
+            webpage_url = item.get("webpage_url")
+            if isinstance(webpage_url, str) and self._valid_source_url(track, webpage_url):
+                return webpage_url
+        if any(isinstance(item.get("webpage_url"), str) for item in matches):
             raise DownloadError("invalid audio source")
-        return webpage_url
+        raise DownloadError("no matching audio source")
 
     @staticmethod
     def _enforce_source_size(progress: dict[str, Any]) -> None:
