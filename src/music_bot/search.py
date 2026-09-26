@@ -12,6 +12,10 @@ from music_bot.providers import SearchProvider
 logger = logging.getLogger(__name__)
 
 
+class SearchBusyError(Exception):
+    pass
+
+
 class SearchService:
     def __init__(
         self,
@@ -29,8 +33,10 @@ class SearchService:
         batches = await asyncio.gather(
             *(self._run_provider(provider, query, limit) for provider in self._providers)
         )
+        if batches and not any(ok for _, ok in batches):
+            raise SearchBusyError("all providers unavailable")
         unique: dict[tuple[str, str], Track] = {}
-        for batch in batches:
+        for batch, _ in batches:
             for track in batch:
                 unique[(track.provider, track.provider_id)] = track
         return sorted(
@@ -39,14 +45,17 @@ class SearchService:
             reverse=True,
         )[:limit]
 
-    async def _run_provider(self, provider: SearchProvider, query: str, limit: int) -> list[Track]:
+    async def _run_provider(
+        self, provider: SearchProvider, query: str, limit: int
+    ) -> tuple[list[Track], bool]:
         started = monotonic()
+        deadline = started + self._timeout_seconds
         semaphore = self._slots[provider.name]
         try:
-            await asyncio.wait_for(semaphore.acquire(), timeout=0.1)
+            await asyncio.wait_for(semaphore.acquire(), timeout=max(0.001, deadline - monotonic()))
         except TimeoutError:
             PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
-            return []
+            return [], False
 
         task = asyncio.create_task(asyncio.to_thread(provider.search, query, limit))
 
@@ -57,9 +66,11 @@ class SearchService:
 
         task.add_done_callback(release_slot)
         try:
-            tracks = await asyncio.wait_for(asyncio.shield(task), timeout=self._timeout_seconds)
+            tracks = await asyncio.wait_for(
+                asyncio.shield(task), timeout=max(0.001, deadline - monotonic())
+            )
             PROVIDER_REQUESTS.labels(provider.name.value, "ok").inc()
-            return tracks
+            return tracks, True
         except TimeoutError:
             PROVIDER_REQUESTS.labels(provider.name.value, "timeout").inc()
             logger.warning("provider timed out", extra={"provider": provider.name})
@@ -71,4 +82,4 @@ class SearchService:
             )
         finally:
             PROVIDER_LATENCY.labels(provider.name.value).observe(monotonic() - started)
-        return []
+        return [], False

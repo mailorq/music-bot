@@ -1,6 +1,8 @@
+from functools import partial
 from itertools import islice
 from typing import Any, Protocol
 
+import requests
 import spotipy
 from pydantic import BaseModel, Field, ValidationError
 from soundcloud import SoundCloud
@@ -37,7 +39,9 @@ class YoutubeMusicProvider:
     name = Provider.YOUTUBE_MUSIC
 
     def __init__(self) -> None:
-        self._client = YTMusic()
+        session = requests.Session()
+        session.__dict__["request"] = partial(session.request, timeout=3)
+        self._client = YTMusic(requests_session=session)
 
     def search(self, query: str, limit: int) -> list[Track]:
         raw_results = self._client.search(query, filter="songs", limit=limit)

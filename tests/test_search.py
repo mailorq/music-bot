@@ -1,3 +1,5 @@
+import asyncio
+import time
 from collections.abc import Sequence
 
 import pytest
@@ -5,7 +7,7 @@ from pydantic import ValidationError
 
 from music_bot.models import Provider, SearchQuery, Track
 from music_bot.providers import SpotifyProvider, YoutubeMusicProvider
-from music_bot.search import SearchService
+from music_bot.search import SearchBusyError, SearchService
 
 
 @pytest.mark.parametrize(
@@ -43,6 +45,20 @@ def test_track_discards_untrusted_artwork_url() -> None:
     )
 
     assert track.artwork_url is None
+
+
+def test_track_rejects_coerced_duration_and_unknown_fields() -> None:
+    payload = {
+        "provider": Provider.SPOTIFY,
+        "provider_id": "abc",
+        "title": "title",
+        "artist": "artist",
+        "url": "https://open.spotify.com/track/abc",
+    }
+    with pytest.raises(ValidationError):
+        Track.model_validate({**payload, "duration_seconds": True})
+    with pytest.raises(ValidationError):
+        Track.model_validate({**payload, "admin": True})
 
 
 def test_youtube_provider_parses_song() -> None:
@@ -134,3 +150,38 @@ async def test_search_merges_and_ranks_provider_results() -> None:
     results = await service.search("Wonderwall Oasis", limit=5)
 
     assert results == [exact, other]
+
+
+@pytest.mark.asyncio
+async def test_burst_waits_for_provider_slots_instead_of_returning_empty() -> None:
+    track = Track(
+        provider=Provider.YOUTUBE_MUSIC,
+        provider_id="sample",
+        title="Wonderwall",
+        artist="Oasis",
+        url="https://music.youtube.com/watch?v=sample",
+    )
+
+    class SlowProvider:
+        name = Provider.YOUTUBE_MUSIC
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            time.sleep(0.05)
+            return [track]
+
+    service = SearchService([SlowProvider()], timeout_seconds=1, provider_parallelism=2)
+    results = await asyncio.gather(*(service.search("Wonderwall", 1) for _ in range(12)))
+
+    assert results == [[track]] * 12
+
+
+@pytest.mark.asyncio
+async def test_all_failed_providers_raise_busy() -> None:
+    class FailedProvider:
+        name = Provider.YOUTUBE_MUSIC
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            raise TimeoutError
+
+    with pytest.raises(SearchBusyError):
+        await SearchService([FailedProvider()]).search("Wonderwall", 1)

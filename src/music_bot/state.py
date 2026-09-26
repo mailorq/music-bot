@@ -1,10 +1,11 @@
+import asyncio
 import secrets
 from collections.abc import Awaitable
 from hashlib import sha256
 from typing import Any, cast
 
 import orjson
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from redis.asyncio import Redis
 
 from music_bot.models import Track
@@ -13,6 +14,8 @@ _TRACKS_ADAPTER = TypeAdapter(list[Track])
 
 
 class SearchSession(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
     user_id: int
     tracks: list[Track]
 
@@ -39,8 +42,8 @@ class ResultStore:
         if data is None:
             return None
         try:
-            session = SearchSession.model_validate(orjson.loads(data))
-        except ValidationError, orjson.JSONDecodeError:
+            session = SearchSession.model_validate_json(data)
+        except ValidationError:
             return None
         if session.user_id != user_id or index >= len(session.tracks):
             return None
@@ -62,16 +65,48 @@ class SearchCache:
         if data is None:
             return None
         try:
-            return _TRACKS_ADAPTER.validate_python(orjson.loads(data))
-        except ValidationError, orjson.JSONDecodeError:
+            return _TRACKS_ADAPTER.validate_json(data)
+        except ValidationError:
             return None
 
     async def set(self, query: str, limit: int, tracks: list[Track]) -> None:
         await self._redis.set(
             self._key(query, limit),
             orjson.dumps([track.model_dump(mode="json") for track in tracks]),
-            ex=self._ttl_seconds,
+            ex=self._ttl_seconds if tracks else 15,
         )
+
+    async def acquire_fill(self, query: str, limit: int) -> str | None:
+        token = secrets.token_urlsafe(16)
+        acquired = await cast(
+            Awaitable[bool | None],
+            self._redis.set(f"fill:{self._key(query, limit)}", token, ex=10, nx=True),
+        )
+        return token if acquired else None
+
+    async def release_fill(self, query: str, limit: int, token: str) -> None:
+        await cast(
+            Awaitable[int],
+            self._redis.eval(
+                "if redis.call('GET', KEYS[1]) == ARGV[1] then "
+                "return redis.call('DEL', KEYS[1]) end return 0",
+                1,
+                f"fill:{self._key(query, limit)}",
+                token,
+            ),
+        )
+
+    async def wait_for_fill(self, query: str, limit: int, seconds: float) -> list[Track] | None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
+        while loop.time() < deadline:
+            await asyncio.sleep(0.1)
+            tracks = await self.get(query, limit)
+            if tracks is not None:
+                return tracks
+            if not await self._redis.exists(f"fill:{self._key(query, limit)}"):
+                return None
+        return None
 
 
 _TOKEN_BUCKET = """
@@ -103,6 +138,13 @@ return 1
 class RateLimiter:
     def __init__(self, redis: Redis) -> None:
         self._redis = redis
+
+    async def allow_message(self, user_id: int) -> bool:
+        allowed = await cast(
+            Awaitable[int],
+            self._redis.eval(_TOKEN_BUCKET, 1, f"rate:message:{user_id}", 6, 10_000),
+        )
+        return allowed == 1
 
     async def allow_search(self, user_id: int) -> bool:
         allowed = await cast(

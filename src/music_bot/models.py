@@ -25,7 +25,7 @@ class Provider(StrEnum):
 
 
 class SearchQuery(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
 
     text: str
 
@@ -49,7 +49,7 @@ class SearchQuery(BaseModel):
 
 
 class Track(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
 
     provider: Provider
     provider_id: str = Field(min_length=1, max_length=128)

@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from time import monotonic
 
 from aiogram import Bot, Dispatcher
@@ -36,7 +37,7 @@ from music_bot.providers import (
     YoutubeMusicProvider,
 )
 from music_bot.queue import create_celery
-from music_bot.search import SearchService
+from music_bot.search import SearchBusyError, SearchService
 from music_bot.state import RateLimiter, ResultStore, SearchCache
 from music_bot.views import search_results_view, track_detail_view
 
@@ -52,7 +53,13 @@ class MusicBot:
             default=DefaultBotProperties(parse_mode=ParseMode.HTML),
         )
         self.dispatcher = Dispatcher()
-        self.redis = Redis.from_url(settings.redis_url)
+        self.redis = Redis.from_url(
+            settings.redis_url,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+            max_connections=128,
+            health_check_interval=30,
+        )
         self.results = ResultStore(self.redis)
         self.cache = SearchCache(self.redis)
         self.limiter = RateLimiter(self.redis)
@@ -77,14 +84,27 @@ class MusicBot:
         self.dispatcher.callback_query.register(self.on_callback)
 
     async def start(self, message: Message) -> None:
-        if message.chat.type != ChatType.PRIVATE:
+        if message.chat.type != ChatType.PRIVATE or message.from_user is None:
+            return
+        try:
+            if not await self.limiter.allow_message(message.from_user.id):
+                return
+        except RedisError:
+            logger.error("redis unavailable during start")
             return
         await message.answer("пришли название песни. я найду похожие треки на доступных площадках")
 
     async def on_message(self, message: Message) -> None:
-        if message.chat.type != ChatType.PRIVATE:
+        if message.chat.type != ChatType.PRIVATE or message.from_user is None:
             return
-        if message.from_user is None or message.text is None:
+        try:
+            if not await self.limiter.allow_message(message.from_user.id):
+                return
+        except RedisError:
+            SEARCH_REQUESTS.labels("redis_error").inc()
+            logger.error("redis unavailable during message admission")
+            return
+        if message.text is None:
             SEARCH_REQUESTS.labels("invalid_type").inc()
             await message.answer("принимаю только текстовое название песни")
             return
@@ -97,26 +117,12 @@ class MusicBot:
         try:
             if not await self.limiter.allow_search(message.from_user.id):
                 SEARCH_REQUESTS.labels("rate_limited").inc()
-                await message.answer("слишком много запросов. попробуй немного позже")
                 return
-            tracks = await self.cache.get(query, self.settings.max_search_results)
+            tracks = await self._search_cached(query)
             if tracks is None:
-                SEARCH_CACHE.labels("miss").inc()
-                if not await self.limiter.allow_upstream_search(
-                    self.settings.upstream_search_per_second
-                ):
-                    SEARCH_REQUESTS.labels("upstream_limited").inc()
-                    await message.answer("поиск загружен. попробуй немного позже")
-                    return
-                started = monotonic()
-                try:
-                    tracks = await self.search.search(query, self.settings.max_search_results)
-                finally:
-                    SEARCH_LATENCY.observe(monotonic() - started)
-                if tracks:
-                    await self.cache.set(query, self.settings.max_search_results, tracks)
-            else:
-                SEARCH_CACHE.labels("hit").inc()
+                SEARCH_REQUESTS.labels("busy").inc()
+                await message.answer("поиск загружен. попробуй немного позже")
+                return
             if not tracks:
                 SEARCH_REQUESTS.labels("empty").inc()
                 await message.answer("ничего не найдено или источники временно недоступны")
@@ -131,7 +137,47 @@ class MusicBot:
         text, markup = search_results_view(tracks, token)
         await message.answer(text, reply_markup=markup)
 
+    async def _search_cached(self, query: str) -> list[Track] | None:
+        limit = self.settings.max_search_results
+        tracks = await self.cache.get(query, limit)
+        if tracks is not None:
+            SEARCH_CACHE.labels("hit").inc()
+            return tracks
+        SEARCH_CACHE.labels("miss").inc()
+        token = await self.cache.acquire_fill(query, limit)
+        if token is None:
+            return await self.cache.wait_for_fill(
+                query, limit, self.settings.search_timeout_seconds + 1
+            )
+        try:
+            tracks = await self.cache.get(query, limit)
+            if tracks is not None:
+                return tracks
+            if not await self.limiter.allow_upstream_search(
+                self.settings.upstream_search_per_second
+            ):
+                SEARCH_REQUESTS.labels("upstream_limited").inc()
+                return None
+            started = monotonic()
+            try:
+                tracks = await self.search.search(query, limit)
+            except SearchBusyError:
+                return None
+            finally:
+                SEARCH_LATENCY.observe(monotonic() - started)
+            await self.cache.set(query, limit, tracks)
+            return tracks
+        finally:
+            await self.cache.release_fill(query, limit, token)
+
     async def on_callback(self, callback: CallbackQuery) -> None:
+        try:
+            if not await self.limiter.allow_callback(callback.from_user.id):
+                CALLBACK_REQUESTS.labels("rate_limited").inc()
+                return
+        except RedisError:
+            CALLBACK_REQUESTS.labels("redis_error").inc()
+            return
         if (
             callback.data is None
             or not isinstance(callback.message, Message)
@@ -145,10 +191,6 @@ class MusicBot:
             await callback.answer("неизвестное действие")
             return
         try:
-            if not await self.limiter.allow_callback(callback.from_user.id):
-                CALLBACK_REQUESTS.labels("rate_limited").inc()
-                await callback.answer("слишком часто", show_alert=True)
-                return
             track = await self.results.get(
                 match.group(2), int(match.group(3)), callback.from_user.id
             )
@@ -222,7 +264,23 @@ class MusicBot:
         if self.settings.webhook_base_url is None or self.settings.webhook_secret is None:
             raise ValueError("webhook url and secret are required")
         base_url = self.settings.webhook_base_url
-        app = web.Application(client_max_size=64 * 1024)
+        slots = asyncio.Semaphore(128)
+
+        @web.middleware
+        async def admit(
+            request: web.Request,
+            handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+        ) -> web.StreamResponse:
+            try:
+                await asyncio.wait_for(slots.acquire(), timeout=0.05)
+            except TimeoutError:
+                raise web.HTTPServiceUnavailable() from None
+            try:
+                return await handler(request)
+            finally:
+                slots.release()
+
+        app = web.Application(client_max_size=64 * 1024, middlewares=[admit])
         secret = self.settings.webhook_secret.get_secret_value()
         handler = SimpleRequestHandler(
             dispatcher=self.dispatcher,

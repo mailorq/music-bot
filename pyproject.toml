@@ -20,6 +20,7 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     "rapidfuzz>=3.14,<4",
     "redis>=6,<8",
+    "requests>=2.32,<3",
     "soundcloud-v2==1.7.0",
     "spotipy==2.26.0",
     "sqlalchemy[asyncio]>=2.0,<3",
@@ -33,6 +34,7 @@ dev = [
     "pytest>=8.4,<10",
     "pytest-asyncio>=1.1,<2",
     "ruff>=0.12,<1",
+    "types-requests>=2.32,<3",
 ]
 
 [project.scripts]

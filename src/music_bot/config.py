@@ -1,4 +1,4 @@
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DOWNLOAD_TASK_TIME_LIMIT_SECONDS = 360
@@ -23,3 +23,16 @@ class Settings(BaseSettings):
     webhook_host: str = "0.0.0.0"
     webhook_port: int = Field(default=8080, ge=1, le=65535)
     metrics_port: int = Field(default=9100, ge=1, le=65535)
+
+    @field_validator("webhook_secret")
+    @classmethod
+    def validate_webhook_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        secret = value.get_secret_value()
+        if not 32 <= len(secret) <= 256 or not all(
+            character.isascii() and (character.isalnum() or character in "_-")
+            for character in secret
+        ):
+            raise ValueError("webhook secret must use 32-256 ascii letters, digits, _ or -")
+        return value
