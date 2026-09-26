@@ -6,13 +6,25 @@ import pytest
 from pydantic import ValidationError
 
 from music_bot.models import Provider, SearchQuery, Track
-from music_bot.providers import SpotifyProvider, YoutubeMusicProvider
+from music_bot.providers import SpotifyProvider, YoutubeMusicProvider, _SpotifyTrack, _YtSong
 from music_bot.search import SearchBusyError, SearchService
 
 
 @pytest.mark.parametrize(
     "text",
-    ["", "a", "x" * 101, "https://example.com", "song.example", "hello 😀", "song\nname"],
+    [
+        "",
+        "a",
+        "x" * 101,
+        "https://example.com",
+        "song.example",
+        "hello 😀",
+        "1\u20e3",
+        "\u2139\u2139",
+        "\u24c2\u24c2",
+        "\u2122\u2122",
+        "song\nname",
+    ],
 )
 def test_query_rejects_unsupported_input(text: str) -> None:
     with pytest.raises(ValidationError):
@@ -114,6 +126,29 @@ def test_spotify_provider_parses_track() -> None:
     assert len(tracks) == 1
     assert tracks[0].provider is Provider.SPOTIFY
     assert tracks[0].duration_seconds == 259
+
+
+def test_provider_payloads_reject_boolean_durations() -> None:
+    with pytest.raises(ValidationError):
+        _YtSong.model_validate(
+            {
+                "videoId": "sample",
+                "title": "title",
+                "artists": [{"name": "artist"}],
+                "duration_seconds": True,
+            }
+        )
+    with pytest.raises(ValidationError):
+        _SpotifyTrack.model_validate(
+            {
+                "id": "sample",
+                "name": "title",
+                "artists": [{"name": "artist"}],
+                "album": {"images": []},
+                "external_urls": {"spotify": "https://open.spotify.com/track/sample"},
+                "duration_ms": True,
+            }
+        )
 
 
 @pytest.mark.asyncio

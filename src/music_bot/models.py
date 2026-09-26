@@ -18,6 +18,20 @@ ARTWORK_HOSTS = frozenset(
 )
 
 
+def _validate_query_characters(value: str) -> None:
+    punctuation = frozenset(" -'&()!,+")
+    for character in value:
+        category = unicodedata.category(character)
+        if character in {"\ufe0e", "\ufe0f"}:
+            raise ValueError("variation selectors are not allowed")
+        if (
+            character not in punctuation
+            and category[0] not in {"L", "N"}
+            and category not in {"Mn", "Mc"}
+        ):
+            raise ValueError("unsupported character in query")
+
+
 class Provider(StrEnum):
     YOUTUBE_MUSIC = "youtube_music"
     SOUNDCLOUD = "soundcloud"
@@ -32,19 +46,18 @@ class SearchQuery(BaseModel):
     @field_validator("text")
     @classmethod
     def validate_text(cls, value: str) -> str:
+        if len(value) > 100:
+            raise ValueError("query length must be between 2 and 100 characters")
+        _validate_query_characters(value)
+        if any(unicodedata.normalize("NFKC", character) != character for character in value):
+            raise ValueError("compatibility characters are not allowed")
         normalized = unicodedata.normalize("NFKC", value).strip()
         if not 2 <= len(normalized) <= 100:
             raise ValueError("query length must be between 2 and 100 characters")
         if any(character.isspace() and character != " " for character in normalized):
             raise ValueError("unsupported whitespace in query")
         normalized = " ".join(normalized.split())
-        punctuation = frozenset(" -'&()!,+")
-        for character in normalized:
-            category = unicodedata.category(character)
-            if character in {"\ufe0e", "\ufe0f"}:
-                raise ValueError("variation selectors are not allowed")
-            if character not in punctuation and category[0] not in {"L", "N", "M"}:
-                raise ValueError("unsupported character in query")
+        _validate_query_characters(normalized)
         return normalized
 
 

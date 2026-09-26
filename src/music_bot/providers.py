@@ -4,7 +4,7 @@ from typing import Any, Protocol
 
 import requests
 import spotipy
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from soundcloud import SoundCloud
 from spotipy.cache_handler import MemoryCacheHandler
 from spotipy.oauth2 import SpotifyClientCredentials
@@ -19,15 +19,19 @@ class SearchProvider(Protocol):
     def search(self, query: str, limit: int) -> list[Track]: ...
 
 
-class _YtArtist(BaseModel):
+class _ProviderPayload(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+
+class _YtArtist(_ProviderPayload):
     name: str
 
 
-class _YtThumbnail(BaseModel):
+class _YtThumbnail(_ProviderPayload):
     url: str
 
 
-class _YtSong(BaseModel):
+class _YtSong(_ProviderPayload):
     video_id: str = Field(alias="videoId")
     title: str
     artists: list[_YtArtist]
@@ -68,23 +72,23 @@ class YoutubeMusicProvider:
         return tracks
 
 
-class _SpotifyArtist(BaseModel):
+class _SpotifyArtist(_ProviderPayload):
     name: str
 
 
-class _SpotifyImage(BaseModel):
+class _SpotifyImage(_ProviderPayload):
     url: str
 
 
-class _SpotifyAlbum(BaseModel):
+class _SpotifyAlbum(_ProviderPayload):
     images: list[_SpotifyImage] = Field(default_factory=list)
 
 
-class _SpotifyUrls(BaseModel):
+class _SpotifyUrls(_ProviderPayload):
     spotify: str
 
 
-class _SpotifyTrack(BaseModel):
+class _SpotifyTrack(_ProviderPayload):
     id: str
     name: str
     artists: list[_SpotifyArtist]
@@ -151,6 +155,8 @@ class SoundcloudProvider:
         tracks: list[Track] = []
         for item in islice(self._client.search_tracks(query, limit=limit), limit):
             try:
+                if isinstance(item.duration, bool) or not isinstance(item.duration, int):
+                    continue
                 tracks.append(
                     Track(
                         provider=self.name,
