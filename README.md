@@ -24,7 +24,7 @@ uv sync --locked --extra dev
 uv run ruff check src tests migrations
 uv run ruff format --check src tests migrations
 uv run mypy
-uv run pytest -q
+uv run pytest -q -m "not integration"
 ```
 
 the implementation plan and operational limits are in [docs/architecture.md](docs/architecture.md)
