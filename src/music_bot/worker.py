@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 
 import httpx
 import orjson
+from celery.signals import worker_process_init
 from kombu.exceptions import OperationalError
 from pydantic import BaseModel, ValidationError
 
@@ -25,6 +26,13 @@ from music_bot.queue import create_celery
 logger = logging.getLogger(__name__)
 settings = WorkerSettings()
 configure_logging(settings.bot_token.get_secret_value() if settings.bot_token else "")
+
+
+def _configure_child_logging(**_: object) -> None:
+    configure_logging(settings.bot_token.get_secret_value() if settings.bot_token else "")
+
+
+worker_process_init.connect(_configure_child_logging, weak=False)
 celery_app = create_celery(settings.rabbitmq_url)
 celery_app.conf.beat_schedule = {
     "dispatch-downloads": {
@@ -34,7 +42,7 @@ celery_app.conf.beat_schedule = {
     },
     "purge-downloads": {
         "task": "music_bot.purge_downloads",
-        "schedule": 60.0,
+        "schedule": 10.0,
         "options": {"queue": "music-control"},
     },
 }

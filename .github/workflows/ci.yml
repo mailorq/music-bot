@@ -33,6 +33,7 @@ jobs:
           REDIS_CACHE_PASSWORD=test-cache GRAFANA_ADMIN_PASSWORD=test-grafana
           docker compose config --quiet
       - run: python -m json.tool observability/grafana/music-bot.json > /dev/null
+      - run: docker run --rm -v "$PWD/observability/alloy.alloy:/etc/alloy/config.alloy:ro" grafana/alloy:v1.19.1 validate /etc/alloy/config.alloy
       - run: docker build --tag music-bot:ci .
       - run: docker run --rm --entrypoint python -e BOT_TOKEN=123456:testtoken music-bot:ci -c "import music_bot.main; import music_bot.worker"
       - run: >-

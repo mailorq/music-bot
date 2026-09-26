@@ -26,6 +26,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0,<3",
     "yt-dlp[default]>=2025.1",
     "ytmusicapi==1.12.3",
+    "concurrent-log-handler==0.9.29",
 ]
 
 [project.optional-dependencies]

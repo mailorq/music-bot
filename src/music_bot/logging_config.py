@@ -2,10 +2,10 @@ import logging
 import os
 import re
 from datetime import UTC, datetime
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import orjson
+from concurrent_log_handler import ConcurrentRotatingFileHandler
 
 
 class JsonFormatter(logging.Formatter):
@@ -39,11 +39,8 @@ def configure_logging(secret: str, log_directory: Path | None = None) -> None:
     if service:
         if re.fullmatch(r"[a-z0-9_-]+", service) is None:
             raise ValueError("invalid log service")
-        hostname = os.getenv("HOSTNAME", "local")
-        if re.fullmatch(r"[a-zA-Z0-9_-]+", hostname) is None:
-            raise ValueError("invalid log hostname")
-        path = (log_directory or Path("/var/log/music-bot")) / f"{service}-{hostname}.log"
-        file_handler = RotatingFileHandler(path, maxBytes=10 * 1024 * 1024, backupCount=3)
+        path = (log_directory or Path("/var/log/music-bot")) / f"{service}.log"
+        file_handler = ConcurrentRotatingFileHandler(path, maxBytes=10 * 1024 * 1024, backupCount=3)
         file_handler.setFormatter(JsonFormatter(secret))
         handlers.append(file_handler)
     logging.basicConfig(level=logging.INFO, handlers=handlers, force=True)

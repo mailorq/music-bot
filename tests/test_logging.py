@@ -1,12 +1,58 @@
 import importlib
 import logging
+import multiprocessing
+import time
+from multiprocessing.synchronize import Event
 from pathlib import Path
 
 import httpx
 import pytest
+from concurrent_log_handler import ConcurrentRotatingFileHandler
 
 from music_bot.logging_config import configure_logging
 from music_bot.models import Provider, Track
+
+
+def _write_concurrent_logs(path: str, label: str, gate: Event) -> None:
+    handler = ConcurrentRotatingFileHandler(path, maxBytes=1024, backupCount=12)
+    logger = logging.getLogger(f"rotation-{label}")
+    logger.setLevel(logging.INFO)
+    logger.addHandler(handler)
+    gate.wait()
+    for index in range(20):
+        logger.info("%s:%d:%s", label, index, "x" * 48)
+        time.sleep(0.001)
+    handler.close()
+
+
+def test_concurrent_rotation_keeps_both_worker_streams(tmp_path: Path) -> None:
+    context = multiprocessing.get_context("spawn")
+    gate = context.Event()
+    path = str(tmp_path / "shared.log")
+    children = [
+        context.Process(target=_write_concurrent_logs, args=(path, label, gate))
+        for label in ("first", "second")
+    ]
+    for child in children:
+        child.start()
+    gate.set()
+    for child in children:
+        child.join(timeout=10)
+        assert child.exitcode == 0
+    lines = [
+        line
+        for log_path in tmp_path.glob("shared.log*")
+        for line in log_path.read_text().splitlines()
+    ]
+    assert set(lines) == {
+        f"{label}:{index}:{'x' * 48}" for label in ("first", "second") for index in range(20)
+    }
+
+
+def test_alloy_reads_each_application_log() -> None:
+    configuration = Path("observability/alloy.alloy").read_text()
+    for service in ("bot", "worker", "dispatcher", "beat"):
+        assert f"/var/log/music-bot/{service}.log*" in configuration
 
 
 def test_telegram_token_is_absent_from_audio_and_failure_logs(
@@ -55,12 +101,16 @@ def test_application_file_log_is_bounded_and_redacted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("LOG_SERVICE", "bot")
-    monkeypatch.setenv("HOSTNAME", "test")
+    monkeypatch.setenv("HOSTNAME", "first")
     configure_logging("secret-token", log_directory=tmp_path)
     logging.getLogger("test").warning("value=%s", "secret-token")
+    monkeypatch.setenv("HOSTNAME", "second")
+    configure_logging("secret-token", log_directory=tmp_path)
+    logging.getLogger("test").warning("another value")
 
-    data = (tmp_path / "bot-test.log").read_text()
+    data = (tmp_path / "bot.log").read_text()
     assert "secret-token" not in data
     assert "[redacted]" in data
+    assert sorted(path.name for path in tmp_path.iterdir()) == [".__bot.lock", "bot.log"]
     monkeypatch.delenv("LOG_SERVICE")
     configure_logging("")
