@@ -141,6 +141,35 @@ def test_spotify_source_rejects_karaoke_result(monkeypatch: pytest.MonkeyPatch) 
         download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
 
 
+@pytest.mark.parametrize(
+    "source_url",
+    [
+        "https://www.youtube.com:444/watch?v=sample",
+        "https://user@www.youtube.com/watch?v=sample",
+    ],
+)
+def test_spotify_source_rejects_custom_port_and_credentials(
+    monkeypatch: pytest.MonkeyPatch, source_url: str
+) -> None:
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+            assert url.startswith("ytsearch3:")
+            return {"entries": [{"title": "Oasis Wonderwall", "webpage_url": source_url}]}
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+    with pytest.raises(download.DownloadError, match="invalid audio source"):
+        download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
+
+
 def test_download_rejects_untrusted_extractor_url(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

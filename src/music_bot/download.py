@@ -213,12 +213,7 @@ class Mp3Downloader:
         webpage_url = best.get("webpage_url")
         if score < 75 or not isinstance(webpage_url, str):
             raise DownloadError("no matching audio source")
-        host = urlparse(webpage_url).hostname
-        if urlparse(webpage_url).scheme != "https" or host not in {
-            "www.youtube.com",
-            "music.youtube.com",
-            "youtube.com",
-        }:
+        if not self._valid_source_url(track, webpage_url):
             raise DownloadError("invalid audio source")
         return webpage_url
 
