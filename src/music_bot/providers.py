@@ -168,6 +168,6 @@ class SoundcloudProvider:
                         duration_seconds=item.duration // 1000,
                     )
                 )
-            except ValidationError:
+            except AttributeError, ValidationError:
                 continue
         return tracks

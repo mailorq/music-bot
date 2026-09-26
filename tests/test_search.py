@@ -1,12 +1,20 @@
 import asyncio
 import time
 from collections.abc import Sequence
+from types import SimpleNamespace
 
+import orjson
 import pytest
 from pydantic import ValidationError
 
 from music_bot.models import Provider, SearchQuery, Track
-from music_bot.providers import SpotifyProvider, YoutubeMusicProvider, _SpotifyTrack, _YtSong
+from music_bot.providers import (
+    SoundcloudProvider,
+    SpotifyProvider,
+    YoutubeMusicProvider,
+    _SpotifyTrack,
+    _YtSong,
+)
 from music_bot.search import SearchBusyError, SearchService
 
 
@@ -71,6 +79,13 @@ def test_track_rejects_coerced_duration_and_unknown_fields() -> None:
         Track.model_validate({**payload, "duration_seconds": True})
     with pytest.raises(ValidationError):
         Track.model_validate({**payload, "admin": True})
+    with pytest.raises(ValidationError):
+        Track.model_validate({**payload, "duration_seconds": 10**20})
+    with pytest.raises(ValidationError):
+        Track.model_validate({**payload, "duration_seconds": 901})
+    valid = Track.model_validate({**payload, "duration_seconds": 900})
+    serialized = orjson.loads(orjson.dumps(valid.model_dump(mode="json")))
+    assert serialized["duration_seconds"] == 900
 
 
 def test_youtube_provider_parses_song() -> None:
@@ -79,12 +94,18 @@ def test_youtube_provider_parses_song() -> None:
             assert (query, filter, limit) == ("oasis wonderwall", "songs", 2)
             return [
                 {
+                    "videoId": "invalid",
+                    "title": "Long metadata",
+                    "artists": [{"name": "Oasis"}],
+                    "duration_seconds": 10**20,
+                },
+                {
                     "videoId": "ZrOKjDZOtkA",
                     "title": "Wonderwall",
                     "artists": [{"name": "Oasis"}],
                     "duration_seconds": 259,
                     "thumbnails": [{"url": "https://example.com/art.jpg"}],
-                }
+                },
             ]
 
     provider = YoutubeMusicProvider.__new__(YoutubeMusicProvider)
@@ -126,6 +147,32 @@ def test_spotify_provider_parses_track() -> None:
     assert len(tracks) == 1
     assert tracks[0].provider is Provider.SPOTIFY
     assert tracks[0].duration_seconds == 259
+
+
+def test_soundcloud_provider_skips_incomplete_item() -> None:
+    class Client:
+        def search_tracks(self, query: str, limit: int) -> list[SimpleNamespace]:
+            assert (query, limit) == ("oasis wonderwall", 3)
+            return [
+                SimpleNamespace(user=SimpleNamespace(username="Oasis")),
+                SimpleNamespace(duration=259000, user=None),
+                SimpleNamespace(
+                    duration=259000,
+                    urn="soundcloud:tracks:sample",
+                    title="Wonderwall",
+                    user=SimpleNamespace(username="Oasis"),
+                    permalink_url="https://soundcloud.com/oasis/wonderwall",
+                    artwork_url=None,
+                ),
+            ]
+
+    provider = SoundcloudProvider.__new__(SoundcloudProvider)
+    provider._client = Client()
+
+    tracks = provider.search("oasis wonderwall", 3)
+
+    assert len(tracks) == 1
+    assert tracks[0].title == "Wonderwall"
 
 
 def test_provider_payloads_reject_boolean_durations() -> None:

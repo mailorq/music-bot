@@ -70,7 +70,7 @@ class Track(BaseModel):
     artist: str = Field(min_length=1, max_length=250)
     url: str = Field(max_length=2048)
     artwork_url: str | None = None
-    duration_seconds: int | None = Field(default=None, ge=0)
+    duration_seconds: int | None = Field(default=None, ge=0, le=900)
 
     @field_validator("artwork_url")
     @classmethod
