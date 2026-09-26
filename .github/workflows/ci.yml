@@ -57,12 +57,26 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      rabbitmq:
+        image: rabbitmq:4-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: music
+          RABBITMQ_DEFAULT_PASS: music
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     env:
       BOT_TOKEN: 123456:testtoken
       DATABASE_SYNC_URL: postgresql+psycopg://music:music@localhost:5432/music
       TEST_DATABASE_URL: postgresql+asyncpg://music:music@localhost:5432/music
       TEST_DATABASE_SYNC_URL: postgresql+psycopg://music:music@localhost:5432/music
       TEST_REDIS_URL: redis://localhost:6379/15
+      RABBITMQ_URL: amqp://music:music@localhost:5672//
+      TEST_RABBITMQ_URL: amqp://music:music@localhost:5672//
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
