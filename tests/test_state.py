@@ -24,11 +24,13 @@ class MemoryRedis:
 class MemoryLockRedis:
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
+        self.ttl: int | None = None
 
     async def set(self, key: str, value: str, ex: int, nx: bool) -> bool:
         if nx and key in self.values:
             return False
         self.values[key] = value
+        self.ttl = ex
         return True
 
     async def exists(self, key: str) -> bool:
@@ -45,9 +47,10 @@ class MemoryLockRedis:
 async def test_cache_eviction_does_not_release_fill_lock() -> None:
     data = MemoryRedis()
     locks = MemoryLockRedis()
-    cache = SearchCache(cast(Redis, data), lock_redis=cast(Redis, locks))
+    cache = SearchCache(cast(Redis, data), lock_redis=cast(Redis, locks), fill_ttl_seconds=32)
     token = await cache.acquire_fill("Wonderwall", 5)
     assert token is not None
+    assert locks.ttl == 32
     data.values.clear()
     assert await cache.acquire_fill("Wonderwall", 5) is None
     await cache.release_fill("Wonderwall", 5, token)

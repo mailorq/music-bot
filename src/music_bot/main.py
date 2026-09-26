@@ -3,6 +3,7 @@ import hashlib
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from math import ceil
 from time import monotonic
 from typing import cast
 
@@ -48,6 +49,8 @@ from music_bot.views import search_results_view, track_detail_view
 
 logger = logging.getLogger(__name__)
 _RESULT_CALLBACK = re.compile(r"^(view|download):([A-Za-z0-9_-]{12}):([0-9])$")
+_DOWNLOAD_STATUS_TIMEOUT_SECONDS = 2.0
+_DOWNLOAD_ENQUEUE_TIMEOUT_SECONDS = 3.0
 
 
 class MusicBot:
@@ -77,7 +80,11 @@ class MusicBot:
             else self.redis
         )
         self.results = ResultStore(self.cache_redis)
-        self.cache = SearchCache(self.cache_redis, lock_redis=self.redis)
+        self.cache = SearchCache(
+            self.cache_redis,
+            lock_redis=self.redis,
+            fill_ttl_seconds=max(10, ceil(settings.search_timeout_seconds) + 2),
+        )
         self.limiter = RateLimiter(self.redis)
         self.sessions, self.engine = create_async_sessions(settings.database_url)
         self._enqueue_slots = asyncio.Semaphore(8)
@@ -218,7 +225,7 @@ class MusicBot:
             await callback.answer("результат устарел. повтори поиск", show_alert=True)
             return
         CALLBACK_REQUESTS.labels(match.group(1)).inc()
-        await callback.answer("ставлю в очередь" if match.group(1) == "download" else None)
+        await callback.answer("проверяю очередь" if match.group(1) == "download" else None)
         if match.group(1) == "download":
             await self._schedule_download(
                 callback.message,
@@ -246,7 +253,16 @@ class MusicBot:
     ) -> None:
         request_key = hashlib.sha256(f"{user_id}:{token}:{index}".encode()).hexdigest()
         try:
-            existing = await get_download_status(self.sessions, request_key)
+            await asyncio.wait_for(self._enqueue_slots.acquire(), timeout=0.1)
+        except TimeoutError:
+            DOWNLOAD_ENQUEUE.labels("busy").inc()
+            await message.answer("очередь загрузки занята. попробуй позже")
+            return
+        try:
+            existing = await asyncio.wait_for(
+                get_download_status(self.sessions, request_key),
+                timeout=_DOWNLOAD_STATUS_TIMEOUT_SECONDS,
+            )
             if existing is not None:
                 status_text = {
                     "sent": "mp3 уже отправлен",
@@ -260,22 +276,9 @@ class MusicBot:
                 DOWNLOAD_ENQUEUE.labels("rate_limited").inc()
                 await message.answer("лимит загрузок исчерпан. попробуй позже")
                 return
-        except RedisError:
-            DOWNLOAD_ENQUEUE.labels("redis_error").inc()
-            return
-        except SQLAlchemyError:
-            DOWNLOAD_ENQUEUE.labels("db_error").inc()
-            await message.answer("очередь загрузки временно недоступна")
-            return
-        try:
-            await asyncio.wait_for(self._enqueue_slots.acquire(), timeout=0.1)
-        except TimeoutError:
-            DOWNLOAD_ENQUEUE.labels("busy").inc()
-            await message.answer("очередь загрузки занята. попробуй позже")
-            return
-        try:
-            job = await enqueue_download(
-                self.sessions, request_key, user_id, message.chat.id, track
+            job = await asyncio.wait_for(
+                enqueue_download(self.sessions, request_key, user_id, message.chat.id, track),
+                timeout=_DOWNLOAD_ENQUEUE_TIMEOUT_SECONDS,
             )
             DOWNLOAD_ENQUEUE.labels("ok" if job.created else "duplicate").inc()
             if job.created:
@@ -285,7 +288,10 @@ class MusicBot:
         except DownloadQueueFull:
             DOWNLOAD_ENQUEUE.labels("full").inc()
             await message.answer("очередь загрузки занята. попробуй позже")
-        except (SQLAlchemyError, OSError) as error:
+        except RedisError:
+            DOWNLOAD_ENQUEUE.labels("redis_error").inc()
+            await message.answer("очередь загрузки временно недоступна")
+        except (SQLAlchemyError, OSError, TimeoutError) as error:
             DOWNLOAD_ENQUEUE.labels("error").inc()
             logger.error("download enqueue failed", extra={"error_type": type(error).__name__})
             await message.answer("очередь загрузки временно недоступна")

@@ -75,7 +75,14 @@ class DownloadJob(Base):
 
 
 def create_async_sessions(url: str) -> tuple[async_sessionmaker[AsyncSession], AsyncEngine]:
-    engine = create_async_engine(url, pool_pre_ping=True, pool_size=10, max_overflow=10)
+    engine = create_async_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=10,
+        max_overflow=10,
+        pool_timeout=1,
+        connect_args={"timeout": 3, "command_timeout": 3},
+    )
     return async_sessionmaker(engine, expire_on_commit=False), engine
 
 

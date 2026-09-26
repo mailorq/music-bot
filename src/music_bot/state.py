@@ -52,11 +52,16 @@ class ResultStore:
 
 class SearchCache:
     def __init__(
-        self, redis: Redis, ttl_seconds: int = 60, lock_redis: Redis | None = None
+        self,
+        redis: Redis,
+        ttl_seconds: int = 60,
+        lock_redis: Redis | None = None,
+        fill_ttl_seconds: int = 10,
     ) -> None:
         self._redis = redis
         self._lock_redis = lock_redis if lock_redis is not None else redis
         self._ttl_seconds = ttl_seconds
+        self._fill_ttl_seconds = fill_ttl_seconds
 
     @staticmethod
     def _key(query: str, limit: int) -> str:
@@ -83,7 +88,9 @@ class SearchCache:
         token = secrets.token_urlsafe(16)
         acquired = await cast(
             Awaitable[bool | None],
-            self._lock_redis.set(f"fill:{self._key(query, limit)}", token, ex=10, nx=True),
+            self._lock_redis.set(
+                f"fill:{self._key(query, limit)}", token, ex=self._fill_ttl_seconds, nx=True
+            ),
         )
         return token if acquired else None
 
