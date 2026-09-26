@@ -4,11 +4,10 @@ import json
 import os
 import time
 import uuid
-from datetime import UTC, datetime, timedelta
 
 import pytest
 from kombu import Connection
-from sqlalchemy import delete, update
+from sqlalchemy import delete
 
 from music_bot.db import DownloadJob, create_async_sessions, enqueue_download
 from music_bot.models import Provider, Track
@@ -16,7 +15,7 @@ from music_bot.models import Provider, Track
 pytestmark = pytest.mark.integration
 
 
-async def test_recovery_publishes_old_pending_job_to_rabbitmq() -> None:
+async def test_dispatch_publishes_pending_job_to_rabbitmq(monkeypatch: pytest.MonkeyPatch) -> None:
     sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
     request_key = uuid.uuid4().hex
     track = Track(
@@ -27,34 +26,36 @@ async def test_recovery_publishes_old_pending_job_to_rabbitmq() -> None:
         url="https://music.youtube.com/watch?v=sample",
     )
     try:
-        job_id = await enqueue_download(sessions, request_key, 42, 42, track)
-        async with sessions.begin() as session:
-            await session.execute(
-                update(DownloadJob)
-                .where(DownloadJob.id == job_id)
-                .values(created_at=datetime.now(UTC) - timedelta(minutes=1))
-            )
+        job = await enqueue_download(sessions, request_key, 42, 42, track)
         worker = importlib.import_module("music_bot.worker")
+        queue_name = f"test-{uuid.uuid4().hex}"
+        send_task = worker.celery_app.send_task
 
-        await asyncio.to_thread(worker.recover_downloads)
+        def send_to_test_queue(name: str, args: list[str]) -> object:
+            return send_task(name, args=args, queue=queue_name)
+
+        monkeypatch.setattr(worker.celery_app, "send_task", send_to_test_queue)
+
+        await asyncio.to_thread(worker.dispatch_downloads)
 
         def read_message() -> tuple[str, str]:
             with Connection(os.environ["TEST_RABBITMQ_URL"]) as connection:
                 channel = connection.channel()
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
-                    message = channel.basic_get("celery", no_ack=False)
+                    message = channel.basic_get(queue_name, no_ack=False)
                     if message is not None:
                         task = message.headers["task"]
                         args = json.loads(message.body)[0]
                         channel.basic_ack(message.delivery_info["delivery_tag"])
+                        channel.queue_delete(queue_name)
                         return task, args[0]
                     time.sleep(0.1)
                 raise AssertionError("recovery task was not published")
 
         task, argument = await asyncio.to_thread(read_message)
         assert task == "music_bot.download"
-        assert argument == str(job_id)
+        assert argument == str(job.id)
     finally:
         async with sessions.begin() as session:
             await session.execute(delete(DownloadJob).where(DownloadJob.request_key == request_key))

@@ -175,6 +175,25 @@ class RateLimiter:
         )
         return allowed == 1
 
+    async def allow_download(self, user_id: int) -> bool:
+        allowed = await cast(
+            Awaitable[int],
+            self._redis.eval(
+                _TOKEN_BUCKET,
+                3,
+                f"rate:download:short:{user_id}",
+                f"rate:download:hour:{user_id}",
+                "rate:download:global",
+                2,
+                60_000,
+                5,
+                3_600_000,
+                20,
+                1_000,
+            ),
+        )
+        return allowed == 1
+
     async def allow_upstream_search(self, per_second: int) -> bool:
         allowed = await cast(
             Awaitable[int],

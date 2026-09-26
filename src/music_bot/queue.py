@@ -1,4 +1,5 @@
 from celery import Celery
+from kombu import Exchange, Queue
 
 from music_bot.config import DOWNLOAD_TASK_TIME_LIMIT_SECONDS
 
@@ -14,6 +15,16 @@ def create_celery(broker_url: str) -> Celery:
         broker_connection_retry_on_startup=True,
         broker_connection_timeout=3,
         broker_connection_max_retries=1,
+        broker_transport_options={"confirm_publish": True},
+        task_default_queue="music-downloads",
+        task_queues=(
+            Queue(
+                "music-downloads",
+                Exchange("music-downloads"),
+                routing_key="music-downloads",
+                queue_arguments={"x-max-length": 128, "x-overflow": "reject-publish"},
+            ),
+        ),
         worker_hijack_root_logger=False,
     )
     return app

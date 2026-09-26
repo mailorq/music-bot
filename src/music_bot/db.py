@@ -1,6 +1,6 @@
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import (
     BigInteger,
@@ -10,7 +10,10 @@ from sqlalchemy import (
     Integer,
     String,
     create_engine,
+    func,
     select,
+    text,
+    update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import (
@@ -25,6 +28,18 @@ from music_bot.config import DOWNLOAD_TASK_TIME_LIMIT_SECONDS
 from music_bot.models import Track
 
 _DOWNLOAD_LEASE_SECONDS = DOWNLOAD_TASK_TIME_LIMIT_SECONDS + 120
+_MAX_ACTIVE_DOWNLOADS = 20
+_MAX_USER_ACTIVE_DOWNLOADS = 2
+
+
+class DownloadQueueFull(Exception):
+    pass
+
+
+class EnqueuedDownload(NamedTuple):
+    id: uuid.UUID
+    status: str
+    created: bool
 
 
 class Base(DeclarativeBase):
@@ -37,6 +52,7 @@ class DownloadJob(Base):
         CheckConstraint("status in ('pending', 'processing', 'sent', 'failed')"),
         CheckConstraint("attempts >= 0"),
         Index("ix_download_jobs_status_created", "status", "created_at"),
+        Index("ix_download_jobs_status_dispatch", "status", "next_dispatch_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -49,6 +65,7 @@ class DownloadJob(Base):
     file_id: Mapped[str | None] = mapped_column(String(256))
     error_code: Mapped[str | None] = mapped_column(String(64))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_dispatch_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -69,7 +86,7 @@ async def enqueue_download(
     user_id: int,
     chat_id: int,
     track: Track,
-) -> uuid.UUID:
+) -> EnqueuedDownload:
     job_id = uuid.uuid4()
     now = datetime.now(UTC)
     statement = (
@@ -82,6 +99,7 @@ async def enqueue_download(
             track_data=track.model_dump(mode="json"),
             status="pending",
             attempts=0,
+            next_dispatch_at=now,
             created_at=now,
             updated_at=now,
         )
@@ -89,22 +107,32 @@ async def enqueue_download(
         .returning(DownloadJob.id)
     )
     async with sessions.begin() as session:
+        await session.execute(text("select pg_advisory_xact_lock(739125091)"))
+        existing = await session.scalar(
+            select(DownloadJob).where(DownloadJob.request_key == request_key)
+        )
+        if existing is not None:
+            return EnqueuedDownload(existing.id, existing.status, False)
+        active = DownloadJob.status.in_(("pending", "processing"))
+        total = await session.scalar(select(func.count()).select_from(DownloadJob).where(active))
+        user_total = await session.scalar(
+            select(func.count())
+            .select_from(DownloadJob)
+            .where(active, DownloadJob.user_id == user_id)
+        )
+        if (total or 0) >= _MAX_ACTIVE_DOWNLOADS or (user_total or 0) >= _MAX_USER_ACTIVE_DOWNLOADS:
+            raise DownloadQueueFull("download queue is full")
         inserted = await session.scalar(statement)
         if inserted is not None:
-            return inserted
-        existing = await session.scalar(
-            select(DownloadJob.id).where(DownloadJob.request_key == request_key)
-        )
-        if existing is None:
-            raise RuntimeError("download job disappeared")
-        return existing
+            return EnqueuedDownload(inserted, "pending", True)
+        raise RuntimeError("download job conflict after admission lock")
 
 
 def claim_download(session: Session, job_id: uuid.UUID) -> DownloadJob | None:
     now = datetime.now(UTC)
     with session.begin():
         job = session.get(DownloadJob, job_id, with_for_update=True)
-        if job is None or job.status == "sent":
+        if job is None or job.status in {"sent", "failed"}:
             return None
         if job.status == "processing" and job.lease_until is not None and job.lease_until > now:
             return None
@@ -133,12 +161,56 @@ def finish_download(session: Session, job_id: uuid.UUID, attempt: int, file_id: 
         job.updated_at = datetime.now(UTC)
 
 
-def fail_download(session: Session, job_id: uuid.UUID, attempt: int, code: str) -> None:
+def fail_download(
+    session: Session,
+    job_id: uuid.UUID,
+    attempt: int,
+    code: str,
+    retry_delay_seconds: int | None = None,
+) -> bool:
     with session.begin():
         job = session.get(DownloadJob, job_id, with_for_update=True)
         if job is None or job.status != "processing" or job.attempts != attempt:
-            return
-        job.status = "failed"
+            return False
+        retry = retry_delay_seconds is not None and job.attempts < 3
+        job.status = "pending" if retry else "failed"
         job.error_code = code
         job.lease_until = None
         job.updated_at = datetime.now(UTC)
+        if retry and retry_delay_seconds is not None:
+            job.next_dispatch_at = job.updated_at + timedelta(seconds=retry_delay_seconds)
+        return retry
+
+
+def due_downloads(session: Session, limit: int = 100) -> list[uuid.UUID]:
+    now = datetime.now(UTC)
+    with session.begin():
+        ids = session.scalars(
+            select(DownloadJob.id)
+            .where(
+                DownloadJob.next_dispatch_at <= now,
+                (
+                    (DownloadJob.status == "pending")
+                    | ((DownloadJob.status == "processing") & (DownloadJob.lease_until < now))
+                ),
+            )
+            .order_by(DownloadJob.next_dispatch_at, DownloadJob.created_at)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        ).all()
+        if ids:
+            session.execute(
+                update(DownloadJob)
+                .where(DownloadJob.id.in_(ids))
+                .values(next_dispatch_at=now + timedelta(seconds=120))
+            )
+    return list(ids)
+
+
+async def get_download_status(
+    sessions: async_sessionmaker[AsyncSession], request_key: str
+) -> str | None:
+    async with sessions() as session:
+        return await session.scalar(
+            select(DownloadJob.status).where(DownloadJob.request_key == request_key)
+        )

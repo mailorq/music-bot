@@ -3,14 +3,17 @@ import os
 import uuid
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from music_bot.db import (
     DownloadJob,
+    DownloadQueueFull,
     claim_download,
     create_async_sessions,
     create_sync_sessions,
+    due_downloads,
     enqueue_download,
+    fail_download,
     finish_download,
 )
 from music_bot.models import Provider, Track
@@ -35,14 +38,15 @@ async def test_concurrent_enqueue_and_claim_preserve_single_job() -> None:
     sync_sessions = create_sync_sessions(sync_url)
     request_key = uuid.uuid4().hex
     try:
-        ids = await asyncio.gather(
+        jobs = await asyncio.gather(
             *(enqueue_download(async_sessions, request_key, 42, 42, _track()) for _ in range(2))
         )
-        assert ids[0] == ids[1]
+        assert jobs[0].id == jobs[1].id
+        assert sum(job.created for job in jobs) == 1
 
         def claim() -> DownloadJob | None:
             with sync_sessions() as session:
-                return claim_download(session, ids[0])
+                return claim_download(session, jobs[0].id)
 
         claimed = await asyncio.gather(asyncio.to_thread(claim), asyncio.to_thread(claim))
         winners = [job for job in claimed if job is not None]
@@ -50,16 +54,72 @@ async def test_concurrent_enqueue_and_claim_preserve_single_job() -> None:
         attempt = winners[0].attempts
 
         with sync_sessions() as session, pytest.raises(RuntimeError, match="claim expired"):
-            finish_download(session, ids[0], attempt - 1, "stale-file")
+            finish_download(session, jobs[0].id, attempt - 1, "stale-file")
         with sync_sessions() as session:
-            finish_download(session, ids[0], attempt, "file-id")
+            finish_download(session, jobs[0].id, attempt, "file-id")
         async with async_sessions() as session:
-            job = await session.scalar(select(DownloadJob).where(DownloadJob.id == ids[0]))
+            job = await session.scalar(select(DownloadJob).where(DownloadJob.id == jobs[0].id))
             assert job is not None
             assert job.status == "sent"
             assert job.file_id == "file-id"
     finally:
         async with async_sessions.begin() as session:
             await session.execute(delete(DownloadJob).where(DownloadJob.request_key == request_key))
+        await engine.dispose()
+        sync_sessions.kw["bind"].dispose()
+
+
+async def test_dispatch_rotates_jobs_and_failed_job_cannot_restart() -> None:
+    async_sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
+    sync_sessions = create_sync_sessions(os.environ["TEST_DATABASE_SYNC_URL"])
+    keys = [uuid.uuid4().hex for _ in range(2)]
+    try:
+        jobs = [
+            await enqueue_download(async_sessions, key, 100 + index, 100 + index, _track())
+            for index, key in enumerate(keys)
+        ]
+        with sync_sessions() as session:
+            first = due_downloads(session, limit=1)
+            second = due_downloads(session, limit=1)
+        assert len(first) == len(second) == 1
+        assert set(first + second) == {job.id for job in jobs}
+
+        async with async_sessions.begin() as session:
+            await session.execute(
+                update(DownloadJob).where(DownloadJob.id == jobs[0].id).values(status="failed")
+            )
+        with sync_sessions() as session:
+            assert claim_download(session, jobs[0].id) is None
+    finally:
+        async with async_sessions.begin() as session:
+            await session.execute(delete(DownloadJob).where(DownloadJob.request_key.in_(keys)))
+        await engine.dispose()
+        sync_sessions.kw["bind"].dispose()
+
+
+async def test_user_backlog_limit_and_retryable_failure() -> None:
+    async_sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
+    sync_sessions = create_sync_sessions(os.environ["TEST_DATABASE_SYNC_URL"])
+    keys = [uuid.uuid4().hex for _ in range(3)]
+    try:
+        first = await enqueue_download(async_sessions, keys[0], 777, 777, _track())
+        await enqueue_download(async_sessions, keys[1], 777, 777, _track())
+        with pytest.raises(DownloadQueueFull):
+            await enqueue_download(async_sessions, keys[2], 777, 777, _track())
+        with sync_sessions() as session:
+            claimed = claim_download(session, first.id)
+        assert claimed is not None
+        with sync_sessions() as session:
+            assert fail_download(
+                session, first.id, claimed.attempts, "telegram_transient", retry_delay_seconds=1
+            )
+        async with async_sessions() as session:
+            job = await session.get(DownloadJob, first.id)
+            assert job is not None
+            assert job.status == "pending"
+            assert job.next_dispatch_at > job.updated_at
+    finally:
+        async with async_sessions.begin() as session:
+            await session.execute(delete(DownloadJob).where(DownloadJob.request_key.in_(keys)))
         await engine.dispose()
         sync_sessions.kw["bind"].dispose()
