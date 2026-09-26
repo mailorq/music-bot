@@ -1,7 +1,10 @@
 import logging
+import os
+import re
+import shutil
 import uuid
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 
 import httpx
 import orjson
@@ -24,12 +27,33 @@ from music_bot.models import Track
 from music_bot.queue import create_celery
 
 logger = logging.getLogger(__name__)
+_TEMP_NAME = re.compile(r"^music-bot-([0-9]+)-")
 settings = WorkerSettings()
 configure_logging(settings.bot_token.get_secret_value() if settings.bot_token else "")
 
 
 def _configure_child_logging(**_: object) -> None:
     configure_logging(settings.bot_token.get_secret_value() if settings.bot_token else "")
+    _cleanup_orphaned_downloads()
+
+
+def _cleanup_orphaned_downloads() -> None:
+    for directory in Path(gettempdir()).glob("music-bot-*-*"):
+        match = _TEMP_NAME.match(directory.name)
+        if match is None or not directory.is_dir() or directory.is_symlink():
+            continue
+        pid = int(match.group(1))
+        if pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            try:
+                shutil.rmtree(directory)
+            except OSError:
+                logger.warning("orphaned download cleanup failed")
+        except PermissionError:
+            continue
 
 
 worker_process_init.connect(_configure_child_logging, weak=False)
@@ -112,6 +136,7 @@ def _notify_failure(chat_id: int) -> None:
 
 
 def run_download(job_id: str) -> None:
+    _cleanup_orphaned_downloads()
     parsed_id = uuid.UUID(job_id)
     with sessions() as session:
         job = claim_download(session, parsed_id)
@@ -122,7 +147,7 @@ def run_download(job_id: str) -> None:
         return
     try:
         track = Track.model_validate_json(orjson.dumps(job.track_data))
-        with TemporaryDirectory(prefix="music-bot-") as directory:
+        with TemporaryDirectory(prefix=f"music-bot-{os.getpid()}-") as directory:
             path = Mp3Downloader().download(track, Path(directory))
             file_id = _send_audio(job.chat_id, track, path)
     except RetryableDeliveryError as error:

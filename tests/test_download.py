@@ -24,7 +24,10 @@ def _track(provider: Provider = Provider.YOUTUBE_MUSIC) -> Track:
     )
 
 
-def test_download_uses_native_mp3_encoder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("probed_duration", "valid"), [(259, True), (10, False)])
+def test_download_uses_native_mp3_encoder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, probed_duration: int, valid: bool
+) -> None:
     calls: list[list[str]] = []
 
     class FakeYdl:
@@ -53,14 +56,16 @@ def test_download_uses_native_mp3_encoder(monkeypatch: pytest.MonkeyPatch, tmp_p
         if command[0] == "ffmpeg":
             Path(command[-1]).write_bytes(b"mp3")
             return subprocess.CompletedProcess(command, 0)
-        return subprocess.CompletedProcess(command, 0, stdout="mp3\n259.0\n")
+        return subprocess.CompletedProcess(command, 0, stdout=f"mp3\n{probed_duration}.0\n")
 
     monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
     monkeypatch.setattr(download.subprocess, "run", fake_run)
 
-    output = download.Mp3Downloader().download(_track(), tmp_path)
-
-    assert output.name == "track.mp3"
+    if valid:
+        assert download.Mp3Downloader().download(_track(), tmp_path).name == "track.mp3"
+    else:
+        with pytest.raises(download.DownloadError, match="invalid mp3 output"):
+            download.Mp3Downloader().download(_track(), tmp_path)
     assert "libmp3lame" in calls[0]
     assert "-f" in calls[0]
     assert "file,pipe" in calls[0]
@@ -88,7 +93,9 @@ def test_download_rejects_long_audio(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         download.Mp3Downloader().download(_track(), tmp_path)
 
 
-@pytest.mark.parametrize("duration", [None, True, float("nan"), float("inf"), 0, 10**1000])
+@pytest.mark.parametrize(
+    "duration", [None, True, float("nan"), float("inf"), 0, 29, 1200.01, 10**1000]
+)
 def test_download_rejects_unknown_or_invalid_duration(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, duration: object
 ) -> None:
