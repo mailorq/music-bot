@@ -54,7 +54,7 @@ services:
     profiles: [loadtest]
     command:
       - -f
-      - /mnt/locust/locustfile.py
+      - /mnt/loadtest/locustfile.py
       - --headless
       - --users
       - ${LOAD_USERS:-10}
@@ -70,7 +70,7 @@ services:
       LOAD_PROFILE: ${LOAD_PROFILE:-hot}
       PYTHONPATH: /mnt
     volumes:
-      - ./loadtest:/mnt/locust:ro
+      - ./loadtest:/mnt/loadtest:ro
     networks: [loadtest]
     read_only: true
     cap_drop: [ALL]

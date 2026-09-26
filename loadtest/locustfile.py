@@ -1,15 +1,15 @@
-import itertools
 import os
 import time
 
 from locust import HttpUser, between, tag, task
 
-_sequence = itertools.count(1)
+from loadtest.ids import next_id
+
 _secret = "loadtest_secret_0123456789abcdef"
 
 
 def _message_update(user_id: int, text: str) -> dict[str, object]:
-    update_id = next(_sequence)
+    update_id = next_id()
     return {
         "update_id": update_id,
         "message": {
@@ -23,7 +23,7 @@ def _message_update(user_id: int, text: str) -> dict[str, object]:
 
 
 def _callback_update(user_id: int, data: str) -> dict[str, object]:
-    update_id = next(_sequence)
+    update_id = next_id()
     return {
         "update_id": update_id,
         "callback_query": {
@@ -58,7 +58,7 @@ class BotUser(HttpUser):
                 response.failure(f"unexpected status {response.status_code}")
 
     def _callback_data(self, user_id: int, action: str) -> str:
-        for _ in range(10):
+        for attempt in range(10):
             with self.client.get(
                 f"http://telegram-stub:8081/latest/{user_id}/{action}",
                 name="stub/latest",
@@ -69,7 +69,10 @@ class BotUser(HttpUser):
                     response.success()
                     return str(response.json()["data"])
                 if response.status_code == 404:
-                    response.success()
+                    if attempt == 9:
+                        response.failure(f"{action} callback was not captured")
+                    else:
+                        response.success()
                 else:
                     response.failure(f"unexpected status {response.status_code}")
             time.sleep(0.1)
@@ -78,18 +81,19 @@ class BotUser(HttpUser):
     @task(8)
     @tag("read")
     def cached_search(self) -> None:
-        user_id = 10_000_000 + next(_sequence)
+        user_id = next_id()
         query = (
             f"Oasis Wonderwall {user_id}"
             if os.getenv("LOAD_PROFILE") == "cold"
             else "Oasis Wonderwall"
         )
         self._webhook(_message_update(user_id, query), "search/cold-or-hot")
+        self._callback_data(user_id, "view")
 
     @task(1)
     @tag("security")
     def reject_wrong_secret(self) -> None:
-        user_id = 20_000_000 + next(_sequence)
+        user_id = next_id()
         self._webhook(
             _message_update(user_id, "Oasis Wonderwall"),
             "webhook/wrong-secret",
@@ -99,7 +103,7 @@ class BotUser(HttpUser):
     @task(1)
     @tag("write")
     def replay_download(self) -> None:
-        user_id = 30_000_000 + next(_sequence)
+        user_id = next_id()
         self._webhook(_message_update(user_id, "Oasis Wonderwall"), "search/before-download")
         view = self._callback_data(user_id, "view")
         self._webhook(_callback_update(user_id, view), "result/view")

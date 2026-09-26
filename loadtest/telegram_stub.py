@@ -18,6 +18,16 @@ def record_callbacks(chat_id: int, markup: str) -> None:
                 latest.setdefault(chat_id, {})[action] = data
 
 
+def take_callback(user_id: int, action: str) -> str | None:
+    callbacks = latest.get(user_id)
+    if callbacks is None:
+        return None
+    data = callbacks.pop(action, None)
+    if not callbacks:
+        latest.pop(user_id, None)
+    return data
+
+
 async def api(request: web.Request) -> web.Response:
     method = request.match_info["method"]
     calls[method] += 1
@@ -48,7 +58,7 @@ async def api(request: web.Request) -> web.Response:
 async def latest_callback(request: web.Request) -> web.Response:
     user_id = int(request.match_info["user_id"])
     action = request.match_info["action"]
-    data = latest.get(user_id, {}).get(action)
+    data = take_callback(user_id, action)
     return web.json_response({"data": data}, status=200 if data is not None else 404)
 
 
