@@ -83,7 +83,7 @@ class MusicBot:
         self.cache = SearchCache(
             self.cache_redis,
             lock_redis=self.redis,
-            fill_ttl_seconds=max(10, ceil(settings.search_timeout_seconds) + 2),
+            fill_ttl_seconds=max(15, ceil(settings.search_timeout_seconds) + 10),
         )
         self.limiter = RateLimiter(self.redis)
         self.sessions, self.engine = create_async_sessions(settings.database_url)

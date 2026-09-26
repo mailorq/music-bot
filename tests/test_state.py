@@ -47,10 +47,10 @@ class MemoryLockRedis:
 async def test_cache_eviction_does_not_release_fill_lock() -> None:
     data = MemoryRedis()
     locks = MemoryLockRedis()
-    cache = SearchCache(cast(Redis, data), lock_redis=cast(Redis, locks), fill_ttl_seconds=32)
+    cache = SearchCache(cast(Redis, data), lock_redis=cast(Redis, locks), fill_ttl_seconds=40)
     token = await cache.acquire_fill("Wonderwall", 5)
     assert token is not None
-    assert locks.ttl == 32
+    assert locks.ttl == 40
     data.values.clear()
     assert await cache.acquire_fill("Wonderwall", 5) is None
     await cache.release_fill("Wonderwall", 5, token)
