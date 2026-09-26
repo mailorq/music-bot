@@ -49,7 +49,7 @@ The bot validates updates, searches providers and stores a short result session.
 | Infra | Docker Compose, ffmpeg with libmp3lame, Deno and yt-dlp-ejs, concurrent-log-handler, Prometheus, Grafana, Loki, Alloy |
 | Quality | pytest, ruff, strict mypy, Alembic, Locust, GitHub Actions |
 
-Spotify supplies track metadata, not an audio stream. Its MP3 path searches YouTube by title and artist and rejects candidate titles with unexplained extra tokens. This can reject valid titles with additional context and cannot prove audio identity. Provider APIs, quotas and source availability remain external dependencies.
+Spotify supplies track metadata, not an audio stream. Its MP3 path searches YouTube by title and artist, requires meaningful tokens in both fields and rejects candidate titles with unexplained extra tokens. This can reject valid titles with additional context and cannot prove audio identity. Provider APIs, quotas and source availability remain external dependencies.
 
 ## Security
 
@@ -70,7 +70,7 @@ Spotify supplies track metadata, not an audio stream. Its MP3 path searches YouT
 
 ### Input and uploads
 
-- Private-chat text is limited to 2-100 characters. The original text and its NFKC form are checked; compatibility symbols, keycap marks, URLs, emoji, control characters, unsupported whitespace and non-text updates do not enter search. Pydantic track and session DTOs forbid unknown fields and unintended coercion. Provider payload DTOs enforce field types while ignoring unrelated fields added by external APIs.
+- Private-chat text is limited to 2-100 characters. The original text and its NFKC form are checked; compatibility symbols, keycap marks, URLs, emoji, control characters, unsupported whitespace and non-text updates do not enter search. Pydantic track and session DTOs forbid unknown fields and unintended coercion; a track duration cannot exceed 900 seconds before Redis JSON serialization. YouTube and Spotify payload DTOs enforce field types while ignoring unrelated fields; the SoundCloud adapter checks required attributes. A malformed catalog item is skipped without dropping valid items from the same result batch.
 - Callback payloads match a fixed action, a 12-character token and one digit. Redis binds the token to the Telegram user. Provider track links and artwork URLs require HTTPS, allowlisted hosts, no URL credentials and no explicit port; the URL returned by yt-dlp metadata is checked again before download.
 - Users do not upload files. The worker requires a finite source duration above zero and at most 15 minutes, and limits a source to 100 MiB, artwork to 2 MiB and the final MP3 to 50 MiB. yt-dlp applies a progress bound and an ffmpeg output bound for external downloader formats. The conversion process allows only `file,pipe` input protocols, has a 120-second timeout and discards stderr. `ffprobe` verifies the MP3 codec. A malformed cover is dropped and audio conversion is retried once without it.
 
@@ -104,7 +104,7 @@ The dispatch row is marked with a new deadline before publishing. A failed publi
 | Provider result and `download_jobs.track_data` | External catalogs change independently of download state | Strict `Track` DTO stores provider metadata in Redis and JSONB; relational columns hold job status, attempts and lease | A stored track is a snapshot; a provider link can expire |
 | `models.py`, `state.py`, `providers.py` | External JSON and callback state can contain wrong types or extra fields | Validate each boundary with bounded Pydantic DTOs and a fixed callback grammar | A provider field change can discard one malformed result until its adapter is updated |
 | `db.py`, `worker.py` | Commit and broker publish cannot be atomic | The job row acts as an outbox; Beat dispatches due rows and retries missed publishes | Dispatch may repeat; the worker must claim idempotently |
-| `db.py`, `worker.py` | A delayed broker message can ignore a Telegram retry deadline | Separate `available_at` from the dispatch lease; the worker checks it under a row lock | One more indexed state field and migration |
+| `db.py`, `worker.py` | A delayed broker message can ignore a Telegram retry deadline | Separate `available_at` from the dispatch lease; the worker checks it under a row lock | One more state field and migration |
 | `worker.py`, RabbitMQ | Slow media tasks can block periodic dispatch messages | A dedicated `music-control` queue and one dispatcher worker feed the bounded media queue | One more container process and queue |
 | `db.py`, `worker.py` | Terminal jobs retain user IDs and metadata indefinitely | Purge `sent` and `failed` rows older than seven days in indexed batches at a rate above admission capacity | Old job status is unavailable after retention; cleanup can lag during a database outage |
 | `logging_config.py`, Alloy | Container recreation leaves files with new names and prefork workers rotate concurrently | Stable service filenames, interprocess rotation and Alloy file targets | Shared file locking adds I/O to log writes |
@@ -112,7 +112,7 @@ The dispatch row is marked with a new deadline before publishing. A failed publi
 | `state.py`, `main.py` | Cache expiry can fan out identical provider calls | Fill key on noeviction Redis, short negative cache and global upstream quota | A follower can receive busy when the leader fails or the wait expires |
 | `main.py`, Redis | A missing limiter can turn failure into unlimited work | Search, callback and download admission fail closed; the data cache may evict entries | Redis outages interrupt user actions until recovery |
 | `search.py`, `providers.py` | Three synchronous provider libraries can hold the event loop | Bounded thread calls, per-provider semaphores, network timeouts and partial results | Threads cannot be force-cancelled; external client timeouts bound slot retention |
-| `download.py` | Spotify metadata does not identify a YouTube audio file | Require the same artist and title tokens, allow limited presentation terms, then verify the URL | Valid titles with extra context can be rejected; title equality cannot prove audio identity |
+| `download.py` | Spotify metadata does not identify a YouTube audio file | Require meaningful artist and title tokens, exact token correspondence except limited presentation terms, then verify the URL | Valid titles with extra context can be rejected; title equality cannot prove audio identity |
 | `main.py`, `db.py` | PostgreSQL degradation can fill webhook slots with download callbacks | Eight callback DB slots and explicit pool, connection, command and operation deadlines | Download requests fail quickly during database failure while Redis-only search remains available |
 | Internal transport | A dedicated RPC service would add a hop to one deployed application | In-process calls plus RabbitMQ for media jobs; httpx for external HTTP | A separately scaled provider service would require a new transport contract |
 
