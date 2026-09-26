@@ -200,7 +200,13 @@ class Mp3Downloader:
         candidates = [item for item in raw["entries"] if isinstance(item, dict)]
         if not candidates:
             raise DownloadError("no matching audio source")
-        expected = sorted(re.findall(r"\w+", f"{track.artist} {track.title}".casefold()))
+        artist_words = re.findall(r"\w+", track.artist.casefold())
+        title_words = re.findall(r"\w+", track.title.casefold())
+        if not any(any(character.isalnum() for character in word) for word in artist_words):
+            raise DownloadError("no matching audio source")
+        if not any(any(character.isalnum() for character in word) for word in title_words):
+            raise DownloadError("no matching audio source")
+        expected = sorted(artist_words + title_words)
         presentation = {
             "official",
             "music",

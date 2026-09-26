@@ -255,6 +255,45 @@ def test_spotify_source_skips_matching_result_without_valid_url(
 
 
 @pytest.mark.parametrize(
+    ("artist", "title", "candidate"),
+    [
+        ("!!!", "!!!", "Official Audio"),
+        ("Oasis", "!!!", "Oasis Official Audio"),
+        ("___", "Wonderwall", "___ Wonderwall Official Audio"),
+    ],
+)
+def test_spotify_source_requires_meaningful_artist_and_title(
+    monkeypatch: pytest.MonkeyPatch, artist: str, title: str, candidate: str
+) -> None:
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+            return {
+                "entries": [
+                    {
+                        "title": candidate,
+                        "webpage_url": "https://www.youtube.com/watch?v=sample",
+                    }
+                ]
+            }
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+    track = Track.model_validate(
+        {**_track(Provider.SPOTIFY).model_dump(), "artist": artist, "title": title}
+    )
+    with pytest.raises(download.DownloadError, match="matching"):
+        download.Mp3Downloader()._source_url(track)
+
+
+@pytest.mark.parametrize(
     "source_url",
     [
         "https://www.youtube.com:444/watch?v=sample",
