@@ -51,8 +51,11 @@ class ResultStore:
 
 
 class SearchCache:
-    def __init__(self, redis: Redis, ttl_seconds: int = 60) -> None:
+    def __init__(
+        self, redis: Redis, ttl_seconds: int = 60, lock_redis: Redis | None = None
+    ) -> None:
         self._redis = redis
+        self._lock_redis = lock_redis if lock_redis is not None else redis
         self._ttl_seconds = ttl_seconds
 
     @staticmethod
@@ -80,14 +83,14 @@ class SearchCache:
         token = secrets.token_urlsafe(16)
         acquired = await cast(
             Awaitable[bool | None],
-            self._redis.set(f"fill:{self._key(query, limit)}", token, ex=10, nx=True),
+            self._lock_redis.set(f"fill:{self._key(query, limit)}", token, ex=10, nx=True),
         )
         return token if acquired else None
 
     async def release_fill(self, query: str, limit: int, token: str) -> None:
         await cast(
             Awaitable[int],
-            self._redis.eval(
+            self._lock_redis.eval(
                 "if redis.call('GET', KEYS[1]) == ARGV[1] then "
                 "return redis.call('DEL', KEYS[1]) end return 0",
                 1,
@@ -104,7 +107,7 @@ class SearchCache:
             tracks = await self.get(query, limit)
             if tracks is not None:
                 return tracks
-            if not await self._redis.exists(f"fill:{self._key(query, limit)}"):
+            if not await self._lock_redis.exists(f"fill:{self._key(query, limit)}"):
                 return None
         return None
 

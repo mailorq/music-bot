@@ -77,7 +77,7 @@ class MusicBot:
             else self.redis
         )
         self.results = ResultStore(self.cache_redis)
-        self.cache = SearchCache(self.cache_redis)
+        self.cache = SearchCache(self.cache_redis, lock_redis=self.redis)
         self.limiter = RateLimiter(self.redis)
         self.sessions, self.engine = create_async_sessions(settings.database_url)
         self._enqueue_slots = asyncio.Semaphore(8)

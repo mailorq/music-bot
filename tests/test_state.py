@@ -21,6 +21,39 @@ class MemoryRedis:
         return self.values.get(key)
 
 
+class MemoryLockRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    async def set(self, key: str, value: str, ex: int, nx: bool) -> bool:
+        if nx and key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    async def exists(self, key: str) -> bool:
+        return key in self.values
+
+    async def eval(self, script: str, count: int, key: str, token: str) -> int:
+        if count == 1 and self.values.get(key) == token:
+            del self.values[key]
+            return 1
+        return 0
+
+
+@pytest.mark.asyncio
+async def test_cache_eviction_does_not_release_fill_lock() -> None:
+    data = MemoryRedis()
+    locks = MemoryLockRedis()
+    cache = SearchCache(cast(Redis, data), lock_redis=cast(Redis, locks))
+    token = await cache.acquire_fill("Wonderwall", 5)
+    assert token is not None
+    data.values.clear()
+    assert await cache.acquire_fill("Wonderwall", 5) is None
+    await cache.release_fill("Wonderwall", 5, token)
+    assert await cache.acquire_fill("Wonderwall", 5) is not None
+
+
 @pytest.mark.asyncio
 async def test_result_session_is_bound_to_user_and_index() -> None:
     redis = MemoryRedis()

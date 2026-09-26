@@ -65,18 +65,39 @@ class Track(BaseModel):
         if value is None:
             return None
         parsed = urlparse(value)
-        if len(value) > 2048 or parsed.scheme != "https" or parsed.hostname not in ARTWORK_HOSTS:
+        try:
+            valid_port = parsed.port is None
+        except ValueError:
+            return None
+        if (
+            len(value) > 2048
+            or parsed.scheme != "https"
+            or parsed.hostname not in ARTWORK_HOSTS
+            or not valid_port
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
             return None
         return value
 
     @model_validator(mode="after")
     def validate_urls(self) -> Track:
-        host = urlparse(self.url).hostname
+        parsed = urlparse(self.url)
         expected_hosts = {
             Provider.YOUTUBE_MUSIC: {"music.youtube.com", "www.youtube.com"},
             Provider.SOUNDCLOUD: {"soundcloud.com", "www.soundcloud.com"},
             Provider.SPOTIFY: {"open.spotify.com"},
         }
-        if urlparse(self.url).scheme != "https" or host not in expected_hosts[self.provider]:
+        try:
+            valid_port = parsed.port is None
+        except ValueError as error:
+            raise ValueError("invalid track url") from error
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname not in expected_hosts[self.provider]
+            or not valid_port
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
             raise ValueError("invalid track url")
         return self
