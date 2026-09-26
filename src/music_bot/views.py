@@ -26,13 +26,9 @@ def search_results_view(tracks: list[Track], token: str) -> tuple[str, InlineKey
 def track_detail_view(track: Track, token: str, index: int) -> tuple[str, InlineKeyboardMarkup]:
     title = escape(track.title[:120])
     artist = escape(track.artist[:120])
-    duration = (
-        f"\nдлительность: {track.duration_seconds // 60}:{track.duration_seconds % 60:02d}"
-        if track.duration_seconds is not None
-        else ""
-    )
+    duration = f"\nдлительность: {track.duration_seconds // 60}:{track.duration_seconds % 60:02d}"
     caption = f"<b>{title}</b>\n{artist}\nисточник: {track.provider.value}{duration}"
-    if track.provider.value == "spotify":
+    if track.provider.value in {"spotify", "itunes"}:
         caption += "\nmp3 будет найден по названию на youtube"
     markup = InlineKeyboardMarkup(
         inline_keyboard=[

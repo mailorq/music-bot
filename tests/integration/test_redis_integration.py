@@ -40,6 +40,7 @@ async def test_cache_fill_has_single_owner_and_waiters_read_result() -> None:
     track = Track(
         provider=Provider.SPOTIFY,
         provider_id="sample",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url="https://open.spotify.com/track/sample",
@@ -56,3 +57,34 @@ async def test_cache_fill_has_single_owner_and_waiters_read_result() -> None:
     finally:
         await redis.delete(cache._key(query, 5), f"fill:{cache._key(query, 5)}")
         await redis.aclose()
+
+
+async def test_download_reservation_is_idempotent_and_refundable() -> None:
+    redis = Redis.from_url(os.environ["TEST_REDIS_URL"])
+    other = Redis.from_url(os.environ["TEST_REDIS_URL"])
+    user_id = uuid.uuid4().int % 10**12
+    request_key = uuid.uuid4().hex
+    second_key = uuid.uuid4().hex
+    limiter = RateLimiter(redis)
+    peer = RateLimiter(other)
+    keys = [
+        f"rate:download:short:{user_id}",
+        f"rate:download:hour:{user_id}",
+        "rate:download:global",
+        f"rate:download:reservation:{request_key}",
+        f"rate:download:reservation:{second_key}",
+    ]
+    try:
+        await redis.delete(*keys)
+        results = await asyncio.gather(
+            limiter.reserve_download(user_id, request_key),
+            peer.reserve_download(user_id, request_key),
+        )
+        assert sorted(results) == [1, 2]
+        assert await limiter.reserve_download(user_id, second_key) == 1
+        await limiter.release_download(user_id, request_key)
+        assert await limiter.reserve_download(user_id, request_key) == 1
+    finally:
+        await redis.delete(*keys)
+        await redis.aclose()
+        await other.aclose()

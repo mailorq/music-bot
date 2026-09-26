@@ -1,10 +1,12 @@
 import asyncio
+import uuid
 from types import SimpleNamespace
 
 import pytest
 from redis.exceptions import RedisError
 
 from music_bot import main
+from music_bot.db import DownloadQueueFull, EnqueuedDownload
 from music_bot.models import Provider, Track
 
 
@@ -21,6 +23,7 @@ def _track() -> Track:
     return Track(
         provider=Provider.YOUTUBE_MUSIC,
         provider_id="sample",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url="https://music.youtube.com/watch?v=sample",
@@ -65,7 +68,7 @@ async def test_download_reports_rate_redis_failure(monkeypatch: pytest.MonkeyPat
         return None
 
     class FailedLimiter:
-        async def allow_download(self, user_id: int) -> bool:
+        async def reserve_download(self, user_id: int, request_key: str) -> int:
             raise RedisError("unavailable")
 
     app.limiter = FailedLimiter()
@@ -75,3 +78,79 @@ async def test_download_reports_rate_redis_failure(monkeypatch: pytest.MonkeyPat
     await app._schedule_download(message, 42, "abcdefghijkl", 0, _track())
 
     assert message.replies == ["очередь загрузки временно недоступна"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_callback_enqueues_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = main.MusicBot.__new__(main.MusicBot)
+    app.sessions = object()
+    app._enqueue_slots = asyncio.Semaphore(2)
+    calls = 0
+
+    async def missing_status(*args: object) -> None:
+        return None
+
+    async def enqueue(*args: object) -> EnqueuedDownload:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.01)
+        return EnqueuedDownload(uuid.uuid4(), "pending", True)
+
+    class Limiter:
+        def __init__(self) -> None:
+            self.seen: set[str] = set()
+
+        async def reserve_download(self, user_id: int, request_key: str) -> int:
+            if request_key in self.seen:
+                return 2
+            self.seen.add(request_key)
+            return 1
+
+    app.limiter = Limiter()
+    monkeypatch.setattr(main, "get_download_status", missing_status)
+    monkeypatch.setattr(main, "enqueue_download", enqueue)
+    first = FakeMessage()
+    second = FakeMessage()
+    await asyncio.gather(
+        app._schedule_download(first, 42, "abcdefghijkl", 0, _track()),
+        app._schedule_download(second, 42, "abcdefghijkl", 0, _track()),
+    )
+
+    assert calls == 1
+    assert sorted(first.replies + second.replies) == [
+        "задание принято. mp3 придет после обработки",
+        "запрос уже обрабатывается",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_queue_full_releases_download_reservation(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = main.MusicBot.__new__(main.MusicBot)
+    app.sessions = object()
+    app._enqueue_slots = asyncio.Semaphore(1)
+
+    async def missing_status(*args: object) -> None:
+        return None
+
+    async def full_queue(*args: object) -> None:
+        raise DownloadQueueFull
+
+    class Limiter:
+        def __init__(self) -> None:
+            self.released = False
+
+        async def reserve_download(self, user_id: int, request_key: str) -> int:
+            return 1
+
+        async def release_download(self, user_id: int, request_key: str) -> None:
+            self.released = True
+
+    limiter = Limiter()
+    app.limiter = limiter
+    monkeypatch.setattr(main, "get_download_status", missing_status)
+    monkeypatch.setattr(main, "enqueue_download", full_queue)
+    message = FakeMessage()
+    await app._schedule_download(message, 42, "abcdefghijkl", 0, _track())
+
+    assert limiter.released
+    assert message.replies == ["очередь загрузки занята. попробуй позже"]

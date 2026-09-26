@@ -3,6 +3,7 @@ import hashlib
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from math import ceil
 from time import monotonic
 from typing import cast
@@ -36,12 +37,15 @@ from music_bot.metrics import (
     SEARCH_REQUESTS,
     start_metrics,
 )
-from music_bot.models import SearchQuery, Track
+from music_bot.models import Provider, SearchQuery, Track
 from music_bot.providers import (
+    BandcampAdapter,
     SearchProvider,
     SoundcloudProvider,
     SpotifyProvider,
     YoutubeMusicProvider,
+    YoutubeSearchProvider,
+    iTunesSearchAdapter,
 )
 from music_bot.search import SearchBusyError, SearchService
 from music_bot.state import RateLimiter, ResultStore, SearchCache
@@ -89,7 +93,11 @@ class MusicBot:
         self.sessions, self.engine = create_async_sessions(settings.database_url)
         self._enqueue_slots = asyncio.Semaphore(8)
 
-        providers: list[SearchProvider] = [YoutubeMusicProvider()]
+        providers: list[SearchProvider] = [
+            YoutubeMusicProvider(),
+            iTunesSearchAdapter(),
+            BandcampAdapter(),
+        ]
         if settings.soundcloud_client_id is not None:
             providers.append(SoundcloudProvider(settings.soundcloud_client_id.get_secret_value()))
         if settings.spotify_client_id is not None and settings.spotify_client_secret is not None:
@@ -99,11 +107,21 @@ class MusicBot:
                     settings.spotify_client_secret.get_secret_value(),
                 )
             )
-        self.search = SearchService(providers, timeout_seconds=settings.search_timeout_seconds)
+        self.search = SearchService(
+            providers,
+            timeout_seconds=settings.search_timeout_seconds,
+            youtube_fallback=YoutubeSearchProvider(),
+            admit=self._admit_provider,
+        )
 
         self.dispatcher.message.register(self.start, CommandStart())
         self.dispatcher.message.register(self.on_message)
         self.dispatcher.callback_query.register(self.on_callback)
+
+    async def _admit_provider(self, provider: Provider) -> bool:
+        if provider is Provider.ITUNES:
+            return await self.limiter.allow_itunes_search()
+        return True
 
     async def start(self, message: Message) -> None:
         if message.chat.type != ChatType.PRIVATE or message.from_user is None:
@@ -149,7 +167,19 @@ class MusicBot:
                 SEARCH_REQUESTS.labels("empty").inc()
                 await message.answer("ничего не найдено или источники временно недоступны")
                 return
-            token = await self.results.save(message.from_user.id, tracks)
+            try:
+                token, tracks = await self.results.save_message(
+                    message.from_user.id,
+                    message.chat.id,
+                    message.message_id,
+                    tracks,
+                    self.settings.bot_token.get_secret_value(),
+                )
+            except ValidationError, RuntimeError:
+                SEARCH_REQUESTS.labels("session_error").inc()
+                logger.error("result session is unavailable")
+                await message.answer("поиск временно недоступен")
+                return
             SEARCH_REQUESTS.labels("ok").inc()
         except RedisError:
             SEARCH_REQUESTS.labels("redis_error").inc()
@@ -258,6 +288,7 @@ class MusicBot:
             DOWNLOAD_ENQUEUE.labels("busy").inc()
             await message.answer("очередь загрузки занята. попробуй позже")
             return
+        reserved = False
         try:
             existing = await asyncio.wait_for(
                 get_download_status(self.sessions, request_key),
@@ -272,20 +303,38 @@ class MusicBot:
                 }
                 await message.answer(status_text[existing])
                 return
-            if not await self.limiter.allow_download(user_id):
+            admission = await self.limiter.reserve_download(user_id, request_key)
+            if admission == 2:
+                DOWNLOAD_ENQUEUE.labels("duplicate").inc()
+                await message.answer("запрос уже обрабатывается")
+                return
+            if admission != 1:
                 DOWNLOAD_ENQUEUE.labels("rate_limited").inc()
                 await message.answer("лимит загрузок исчерпан. попробуй позже")
                 return
+            reserved = True
             job = await asyncio.wait_for(
                 enqueue_download(self.sessions, request_key, user_id, message.chat.id, track),
                 timeout=_DOWNLOAD_ENQUEUE_TIMEOUT_SECONDS,
             )
             DOWNLOAD_ENQUEUE.labels("ok" if job.created else "duplicate").inc()
             if job.created:
+                reserved = False
                 await message.answer("задание принято. mp3 придет после обработки")
-            elif job.status == "failed":
-                await message.answer("загрузка не удалась. повтори поиск")
+            else:
+                await self.limiter.release_download(user_id, request_key)
+                reserved = False
+                await message.answer(
+                    "загрузка не удалась. повтори поиск"
+                    if job.status == "failed"
+                    else "задание уже принято"
+                )
         except DownloadQueueFull:
+            if reserved:
+                try:
+                    await self.limiter.release_download(user_id, request_key)
+                except RedisError:
+                    logger.error("download reservation release failed")
             DOWNLOAD_ENQUEUE.labels("full").inc()
             await message.answer("очередь загрузки занята. попробуй позже")
         except RedisError:
@@ -306,10 +355,15 @@ class MusicBot:
                 tasks_concurrency_limit=64,
             )
         finally:
-            await self.redis.aclose()
+            await self._close_resources()
+
+    async def _close_resources(self) -> None:
+        async with AsyncExitStack() as stack:
+            stack.push_async_callback(self.engine.dispose)
             if self.cache_redis is not self.redis:
-                await self.cache_redis.aclose()
-            await self.engine.dispose()
+                stack.push_async_callback(self.cache_redis.aclose)
+            stack.push_async_callback(self.redis.aclose)
+            stack.push_async_callback(self.search.aclose)
 
     def run_webhook(self) -> None:
         if self.settings.webhook_base_url is None or self.settings.webhook_secret is None:
@@ -362,10 +416,7 @@ class MusicBot:
             )
 
         async def close_redis(_: web.Application) -> None:
-            await self.redis.aclose()
-            if self.cache_redis is not self.redis:
-                await self.cache_redis.aclose()
-            await self.engine.dispose()
+            await self._close_resources()
 
         app.on_startup.append(configure_webhook)
         app.on_cleanup.append(close_redis)

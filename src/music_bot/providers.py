@@ -1,3 +1,4 @@
+import re
 from functools import partial
 from itertools import islice
 from math import isfinite
@@ -231,7 +232,12 @@ class iTunesSearchAdapter:
                         url=parsed.track_view_url,
                         artwork_url=parsed.artwork_url,
                         duration_seconds=parsed.track_time_millis // 1000,
-                        isrc=parsed.isrc,
+                        isrc=(
+                            parsed.isrc
+                            if parsed.isrc is not None
+                            and re.fullmatch(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}", parsed.isrc)
+                            else None
+                        ),
                     )
                 )
             except ValidationError:

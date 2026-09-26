@@ -118,6 +118,7 @@ class SearchService:
     async def aclose(self) -> None:
         if self._running:
             await asyncio.wait(self._running, timeout=self._timeout_seconds + 5)
+        self._running = {task for task in self._running if not task.done()}
         if self._running:
             logger.warning("provider calls still running at shutdown")
             return
@@ -127,4 +128,10 @@ class SearchService:
         ]:
             close = getattr(provider, "close", None)
             if callable(close):
-                await asyncio.to_thread(close)
+                try:
+                    await asyncio.to_thread(close)
+                except Exception as error:
+                    logger.warning(
+                        "provider close failed",
+                        extra={"provider": provider.name.value, "error_type": type(error).__name__},
+                    )

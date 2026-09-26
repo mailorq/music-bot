@@ -13,9 +13,12 @@ class MemoryRedis:
         self.values: dict[str, bytes] = {}
         self.ttl: int | None = None
 
-    async def set(self, key: str, value: bytes, ex: int) -> None:
+    async def set(self, key: str, value: bytes, ex: int, nx: bool = False) -> bool:
+        if nx and key in self.values:
+            return False
         self.values[key] = value
         self.ttl = ex
+        return True
 
     async def get(self, key: str) -> bytes | None:
         return self.values.get(key)
@@ -64,6 +67,7 @@ async def test_result_session_is_bound_to_user_and_index() -> None:
     track = Track(
         provider=Provider.YOUTUBE_MUSIC,
         provider_id="sample",
+        duration_seconds=259,
         title="title",
         artist="artist",
         url="https://music.youtube.com/watch?v=ZrOKjDZOtkA",
@@ -80,12 +84,35 @@ async def test_result_session_is_bound_to_user_and_index() -> None:
 
 
 @pytest.mark.asyncio
+async def test_result_message_replay_preserves_original_buttons() -> None:
+    redis = MemoryRedis()
+    store = ResultStore(cast(Redis, redis), ttl_seconds=300)
+    track = Track(
+        provider=Provider.SPOTIFY,
+        provider_id="sample",
+        duration_seconds=259,
+        title="Wonderwall",
+        artist="Oasis",
+        url="https://open.spotify.com/track/sample",
+    )
+    token, first = await store.save_message(42, 42, 100, [track], "secret")
+    replay_token, replay = await store.save_message(
+        42, 42, 100, [track.model_copy(update={"title": "Other"})], "secret"
+    )
+    assert len(token) == 12
+    assert token == replay_token
+    assert first == replay == [track]
+    assert redis.ttl == 300
+
+
+@pytest.mark.asyncio
 async def test_search_cache_shares_normalized_query_without_storing_raw_text() -> None:
     redis = MemoryRedis()
     cache = SearchCache(cast(Redis, redis), ttl_seconds=60)
     track = Track(
         provider=Provider.SPOTIFY,
         provider_id="sample",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url="https://open.spotify.com/track/sample",
@@ -103,6 +130,7 @@ def test_search_result_view_escapes_provider_text() -> None:
     track = Track(
         provider=Provider.SPOTIFY,
         provider_id="sample",
+        duration_seconds=259,
         title="<song>",
         artist="a & b",
         url="https://open.spotify.com/track/sample",
@@ -120,6 +148,7 @@ def test_track_detail_exposes_link_and_download_action() -> None:
     track = Track(
         provider=Provider.SPOTIFY,
         provider_id="sample",
+        duration_seconds=259,
         title="Wonderwall",
         artist="Oasis",
         url="https://open.spotify.com/track/sample",

@@ -1,3 +1,4 @@
+import time
 from typing import Any
 
 import pytest
@@ -140,6 +141,38 @@ async def test_youtube_fallback_runs_only_after_successful_empty_music_search() 
     with pytest.raises(SearchBusyError):
         await SearchService([Primary(True)], youtube_fallback=fallback).search("live", 2)
     assert fallback.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_youtube_fallback_starts_before_slow_provider_finishes() -> None:
+    class Primary:
+        name = Provider.YOUTUBE_MUSIC
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            return []
+
+    class Slow:
+        name = Provider.BANDCAMP
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            time.sleep(0.3)
+            return []
+
+    class Fallback:
+        name = Provider.YOUTUBE
+
+        def __init__(self) -> None:
+            self.called = False
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            self.called = True
+            return []
+
+    fallback = Fallback()
+    service = SearchService([Primary(), Slow()], timeout_seconds=0.1, youtube_fallback=fallback)
+    assert await service.search("live", 2) == []
+    assert fallback.called
+    await service.aclose()
 
 
 def test_youtube_fallback_parses_bounded_results(monkeypatch: pytest.MonkeyPatch) -> None:
