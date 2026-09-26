@@ -47,7 +47,7 @@ async def test_recovery_publishes_old_pending_job_to_rabbitmq() -> None:
                     if message is not None:
                         task = message.headers["task"]
                         args = json.loads(message.body)[0]
-                        message.ack()
+                        channel.basic_ack(message.delivery_info["delivery_tag"])
                         return task, args[0]
                     time.sleep(0.1)
                 raise AssertionError("recovery task was not published")
