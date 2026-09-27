@@ -1,6 +1,6 @@
 # music bot
 
-Telegram bot for searching YouTube Music, SoundCloud, Spotify, iTunes and Bandcamp tracks. A successful empty YouTube Music search triggers a bounded YouTube search. The bot sends MP3 files with available artwork. Python 3.14, aiogram, PostgreSQL, two Redis instances, RabbitMQ and Celery run in Docker Compose.
+Telegram bot for searching YouTube Music, SoundCloud, Spotify, iTunes and Bandcamp tracks or accepting one direct track link from those sources and YouTube. Search results show the source and provide "open track" and "download mp3" actions. A valid direct link skips search and creates a download job. A successful empty YouTube Music search triggers a bounded YouTube search. The bot sends MP3 files with available artwork. Python 3.14, aiogram, PostgreSQL, two Redis instances, RabbitMQ and Celery run in Docker Compose.
 
 ## Architecture
 
@@ -9,12 +9,13 @@ telegram update
       |
       v
 aiogram bot (polling or webhook, :8080)
-      |-- pydantic query and callback validation
+      |-- query or strict direct url parsing; callback validation
       |-- redis-rate: atomic quotas and callback reservations
       |-- redis-cache: search cache and 300-second result sessions
       |-- provider adapters: ytmusicapi, spotipy, soundcloud-v2
       |-- iTunes Search API and bounded Bandcamp subprocess
       |-- ytsearch fallback after empty YouTube Music result
+      |-- direct metadata: apple lookup, spotify, soundcloud, yt-dlp child
       |                     |
       |                     v
       |                 provider apis
@@ -41,7 +42,7 @@ bot metrics --> prometheus --> grafana
 app log files --> alloy --> loki --> grafana
 ```
 
-The bot validates updates, searches providers and stores a short result session. A download callback writes one job in PostgreSQL. Beat schedules the dispatcher on a separate control queue. The dispatcher publishes due job IDs to the media queue; the worker claims each row under a transaction and sends the MP3. The database row is the dispatch record. No separate gRPC service is deployed; the only remote APIs use HTTPS.
+The bot separates title queries from URLs before catalog search. Search results use 300-second result sessions; the direct link path resolves one track and skips the session. Both paths reserve a download token and write a PostgreSQL job. Beat schedules the dispatcher on a separate control queue. The dispatcher publishes due job IDs to the media queue; the worker claims each row under a transaction and sends the MP3. The database row is the dispatch record. No separate gRPC service is deployed; the only remote APIs use HTTPS.
 
 ## Tech stack
 
@@ -67,6 +68,7 @@ Spotify and iTunes supply metadata, not an audio stream. Their MP3 path searches
 ### Abuse control
 
 - Redis Lua token buckets are atomic across bot replicas. An ingress message gets 6 tokens per 10 seconds; searches get 3 per 10 seconds and 30 per hour; callbacks get 10 per 10 seconds; download attempts get 2 per minute and 5 per hour per user plus 20 per second globally. A request-key reservation makes replay consume one download token. A confirmed full queue or failure before database insert refunds the reservation; an ambiguous commit outcome retains it. Cache misses share an upstream budget of 100 per second by default. iTunes receives one global token every four seconds.
+- Valid direct links get a separate metadata lookup budget of 3 per 10 seconds per user and 20 per second globally. iTunes direct lookups also use its one-per-four-second global budget. Eight direct metadata calls may run in one bot process; admission waits at most 50 ms and the caller waits at most nine seconds. PostgreSQL deduplicates active jobs for the same user, provider and track under the admission lock. A new Telegram message can retry a terminal job.
 - PostgreSQL admission permits at most 20 active downloads globally and 2 per user. RabbitMQ limits `music-downloads` to 128 messages and rejects overflow. The separate `music-control` queue holds at most 4 control messages and drops older periodic dispatch requests. Media worker concurrency is 2; the hard task limit is 600 seconds.
 - Redis has a one-second connect/read timeout and a 128-connection pool per client. Async PostgreSQL uses a one-second pool wait, three-second connection and command timeouts. Download callbacks hold one of eight database admission slots; status lookup and enqueue have separate two- and three-second deadlines. Webhook processing admits at most 128 concurrent handlers and waits at most 50 ms for a slot. Telegram receives HTTP 503 when that slot budget is exhausted.
 - Redis failure closes the affected search, callback and download paths. PostgreSQL failure closes download admission while Redis-backed search can continue. Redis rate counters use a separate 128 MB `noeviction` instance; cache and result sessions use a 256 MB `allkeys-lru` instance. Cache eviction can expire a result session early, so the user must repeat the search.
@@ -74,7 +76,18 @@ Spotify and iTunes supply metadata, not an audio stream. Their MP3 path searches
 
 ### Input and uploads
 
-- Private-chat text is limited to 2-100 characters. The original text and its NFKC form are checked; compatibility symbols, keycap marks, URLs, emoji, control characters, unsupported whitespace and non-text updates do not enter search. Pydantic track and session DTOs forbid unknown fields and unintended coercion. Duration is required within 30-1200 seconds; millisecond fields are checked before integer conversion. Provider payload DTOs ignore unrelated fields and skip malformed records. iTunes ISRC is optional because the keyless Search API does not document it.
+- Private-chat title queries are limited to 2-100 characters. The original text and its NFKC form are checked; compatibility symbols, keycap marks, URLs, emoji, control characters, unsupported whitespace and non-text updates do not enter search. Direct URLs are a separate ASCII-only field capped at 2048 characters. Pydantic track and session DTOs forbid unknown fields and unintended coercion. Duration is required within 30-1200 seconds; millisecond fields are checked before integer conversion. Provider payload DTOs ignore unrelated fields and skip malformed records. iTunes ISRC is optional because the keyless Search API does not document it.
+- Direct URL parsing requires `https`, exact hosts, no explicit port, URL credentials, fragment, encoded authority/path or control characters. It accepts one track path, strips tracking and playlist query fields, and passes only a canonical URL to providers. Unknown, malformed and phishing URLs receive HTTP 200 without a Telegram reply or provider lookup. Recognized album and playlist links get an explicit single-track error. Hidden Telegram text links and mixed text containing URL entities cannot enter title search. YouTube, Bandcamp and SoundCloud download metadata is checked again against provider and track identity before media extraction. A playlist-shaped yt-dlp result is rejected even when `noplaylist` is enabled.
+
+| Source | Accepted direct path | Rejected resource |
+|---|---|---|
+| YouTube Music, YouTube | `/watch?v=<11-character id>`; `youtu.be/<11-character id>` | Playlist pages, invalid or duplicate video IDs; `list` and `index` are discarded |
+| Spotify | `open.spotify.com/track/<22-character id>` | Album, playlist, artist and collection |
+| Apple Music | `/{country}/song/{slug}/{song id}` or `/{country}/album/{slug}/{album id}?i={song id}` | Album without a song ID and playlists |
+| SoundCloud | `soundcloud.com/{artist}/{track}` | Profiles, sets, playlists and collection paths |
+| Bandcamp | `{artist}.bandcamp.com/track/{slug}` | Album pages and root artist pages |
+
+Spotify and Apple links resolve metadata first; the worker searches for a matching YouTube audio source under the existing title/artist policy. Apple lookup uses the keyless iTunes Lookup API. SoundCloud resolve requires `SOUNDCLOUD_CLIENT_ID`; Spotify requires both client credentials. A valid URL without configured provider credentials receives a temporary-source error. Direct yt-dlp metadata runs in a separate process with an eight-second deadline; Apple uses a three-second HTTP client context. The app-level allowlist rejects client-supplied local/private IP forms before external calls. yt-dlp and provider-controlled redirect chains are not pinned to resolved public IP ranges; outbound network policy is required where that trust boundary must be enforced.
 - Callback payloads match a fixed action, a 12-character token and one digit. Redis binds the token to the Telegram user. Provider track links and artwork URLs require HTTPS, allowlisted hosts, no URL credentials and no explicit port; the URL returned by yt-dlp metadata is checked again before download.
 - Users do not upload files. The worker requires a finite source duration of 30-1200 seconds, limits a source to 100 MiB, artwork to 2 MiB and the final MP3 to 50 MiB. yt-dlp applies a progress bound and an ffmpeg output bound for external downloader formats. The conversion process allows only `file,pipe` input protocols, has a 240-second timeout and discards stderr. `ffprobe` verifies the MP3 codec and duration against source metadata. A malformed cover is dropped and audio conversion is retried once without it. A native Linux wrapper sends `SIGKILL` to ffmpeg/ffprobe if the calling worker dies. A replacement worker removes temporary directories left by dead worker PIDs.
 
@@ -112,6 +125,9 @@ The dispatch row is marked with a new deadline before publishing. A failed publi
 | `search.py` - YouTube fallback | YouTube Music can return no songs for live or remix queries | Run one bounded `ytsearch` after a successful empty Music result, concurrently with other providers under the same deadline | A subset of empty searches adds one YouTube request; provider errors do not trigger fallback |
 | `models.py`, `download.py`, `worker.py` - duration | Twenty-minute sources can exceed former DTO and conversion limits | Require 30-1200 seconds in DTO and source metadata; cap ffmpeg at 1200 seconds, allow 240 seconds conversion and a 600-second task | Two workers can use about 304 MiB of nominal source/output/artwork data within 512 MiB tmpfs; this needs measured headroom for fragments and slow encodes |
 | `db.py`, `worker.py` | Commit and broker publish cannot be atomic | The job row acts as an outbox; Beat dispatches due rows and retries missed publishes | Dispatch may repeat; the worker must claim idempotently |
+| `url_parser.py`, `main.py` - direct links | A user URL can reach an extractor or accidentally enter text search | Classify URL-shaped input first; accept exact host and single-track paths, canonicalize identity parameters and silently drop untrusted links | Short links outside the allowlist and unusual valid URLs require the user to use a canonical source link |
+| `direct.py`, `direct_extract.py` - metadata | Direct links need track identity and duration before queue admission | Resolve metadata with eight slots, bounded network deadlines and an isolated yt-dlp child; recheck identity before and after worker extraction | Provider API drift and upstream quotas can reject otherwise valid tracks |
+| `db.py`, `state.py` - direct replay | Replayed messages or simultaneous links can create duplicate jobs | Hash user/chat/message for exact replay; reserve tokens with Redis Lua and deduplicate active user/provider/track rows under the PostgreSQL admission lock | A terminal job needs a fresh Telegram message to retry; admission remains serialized |
 | `db.py`, `worker.py` | A delayed broker message can ignore a Telegram retry deadline | Separate `available_at` from the dispatch lease; the worker checks it under a row lock | One more state field and migration |
 | `worker.py`, RabbitMQ | Slow media tasks can block periodic dispatch messages | A dedicated `music-control` queue and one dispatcher worker feed the bounded media queue | One more container process and queue |
 | `db.py`, `worker.py` | Terminal jobs retain user IDs and metadata indefinitely | Purge `sent` and `failed` rows older than seven days in indexed batches at a rate above admission capacity | Old job status is unavailable after retention; cleanup can lag during a database outage |
@@ -125,6 +141,7 @@ The dispatch row is marked with a new deadline before publishing. A failed publi
 | `download.py` | Spotify and iTunes metadata do not identify a YouTube audio file | Require meaningful artist and title tokens, exact token correspondence except limited presentation terms, then verify the URL | Valid titles with extra context can be rejected; title equality cannot prove audio identity |
 | `main.py`, `db.py` | PostgreSQL degradation can fill webhook slots with download callbacks | Eight callback DB slots and explicit pool, connection, command and operation deadlines | Download requests fail quickly during database failure while Redis-only search remains available |
 | Internal transport | Current search has no separate service and media jobs require durable dispatch | Keep in-process search and PostgreSQL outbox with RabbitMQ; no gRPC contract or server is deployed | Independent provider scaling would require a measured boundary and a versioned RPC contract |
+| Direct URL parser | Parsing is bounded string and regex work; provider calls and media processing dominate latency | Keep parsing in Python and use native ffmpeg/libmp3lame for transcoding; do not add a Rust or gRPC service without measured CPU or network saturation | Python remains the ingress runtime; a later split would require contracts and deployment work |
 
 ## Repository layout
 
@@ -133,6 +150,9 @@ The dispatch row is marked with a new deadline before publishing. A failed publi
 +-- src/music_bot/
 |   +-- main.py             telegram handlers and webhook admission
 |   +-- models.py           validated query and track DTOs
+|   +-- url_parser.py       canonical direct track URL allowlist
+|   +-- direct.py           bounded metadata lookup and child process
+|   +-- direct_extract.py   isolated yt-dlp metadata extraction
 |   +-- providers.py        catalog adapters and youtube fallback
 |   +-- bandcamp_search.py  bounded bandcamp metadata subprocess
 |   +-- search.py           bounded provider fan-out and ranking
@@ -191,7 +211,7 @@ Integration tests require PostgreSQL, Redis and RabbitMQ with the `TEST_DATABASE
 
 ## Load testing
 
-The containerized Locust scenario uses the real webhook handler, database and Redis with deterministic catalog providers and a local Telegram Bot API stub. The test overlay removes the bot's outbound network, disables the media and control workers by default and uses an isolated Compose project. The synthetic providers bypass the external iTunes quota to measure catalog routing; a Redis integration test checks the one-per-four-second limiter separately. Its workload includes hot-cache reads, iTunes and Bandcamp metadata routes, a YouTube fallback route, optional unique cold reads, invalid webhook secrets and duplicate download callbacks. Each search checks that the stub received a result button and that catalog routes report the expected source; HTTP 200 alone is insufficient. Synthetic IDs are random across generators and the stub consumes callback records. The short CI run checks the upper bound of 20 active jobs; it does not certify 15,000 requests per second or real media delivery.
+The containerized Locust scenario uses the real webhook handler, database and Redis with deterministic catalog and direct metadata providers and a local Telegram Bot API stub. The test overlay removes the bot's outbound network and disables media delivery by default. Its workload mixes hot-cache reads, iTunes and Bandcamp catalog routes, YouTube fallback, direct links for five sources, phishing-link rejection, invalid webhook secrets and callback/direct replay. The stub verifies result buttons, source labels and direct responses; HTTP 200 alone is insufficient. CI checks 1-20 active jobs, at least one direct job, no duplicate active user/provider/track rows and outbox delivery to a RabbitMQ queue after starting the dispatcher and Beat. The short run does not certify 15,000 requests per second or real media delivery.
 
 ```text
 docker compose --env-file loadtest/.env.example -p music-bot-loadtest -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --build --rm locust
