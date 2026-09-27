@@ -57,7 +57,9 @@ from music_bot.url_parser import (
     UnsupportedTrackResource,
     looks_like_url,
     parse_direct_track_url,
+    parse_spotify_short_url,
 )
+from music_bot.url_resolver import SpotifyShortResolver
 from music_bot.views import search_results_view, track_detail_view
 
 logger = logging.getLogger(__name__)
@@ -120,6 +122,7 @@ class MusicBot:
             next((item for item in providers if isinstance(item, SpotifyProvider)), None),
             next((item for item in providers if isinstance(item, SoundcloudProvider)), None),
         )
+        self.short_links = SpotifyShortResolver()
         self.search = SearchService(
             providers,
             timeout_seconds=settings.search_timeout_seconds,
@@ -215,7 +218,8 @@ class MusicBot:
         if message.from_user is None or message.text is None:
             return
         try:
-            direct = parse_direct_track_url(message.text)
+            short_url = parse_spotify_short_url(message.text)
+            direct = None if short_url is not None else parse_direct_track_url(message.text)
         except UnsupportedTrackResource:
             DIRECT_REQUESTS.labels("unsupported_resource").inc()
             await message.answer(
@@ -234,6 +238,9 @@ class MusicBot:
             if not await self.limiter.allow_direct_lookup(user_id):
                 DIRECT_REQUESTS.labels("rate_limited").inc()
                 return
+            if short_url is not None:
+                direct = await self.short_links.resolve(short_url)
+            assert direct is not None
             if direct.provider is Provider.ITUNES and not await self.limiter.allow_itunes_search():
                 DIRECT_REQUESTS.labels("provider_limited").inc()
                 await message.answer("источник временно занят. попробуй позже")

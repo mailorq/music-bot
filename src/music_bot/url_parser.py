@@ -5,6 +5,7 @@ from music_bot.models import DirectTrackUrl, Provider
 
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 _SPOTIFY_TRACK = re.compile(r"/track/([A-Za-z0-9]{22})/?\Z")
+_SPOTIFY_SHORT = re.compile(r"/([A-Za-z0-9_-]{1,64})/?\Z")
 _APPLE_SONG = re.compile(r"/([a-z]{2})/song/([A-Za-z0-9-]+)/([1-9][0-9]{0,19})/?\Z")
 _APPLE_ALBUM = re.compile(r"/([a-z]{2})/album/([A-Za-z0-9-]+)/([1-9][0-9]{0,19})/?\Z")
 _SOUNDCLOUD_TRACK = re.compile(r"/([A-Za-z0-9_-]{1,60})/([A-Za-z0-9_-]{1,60})/?\Z")
@@ -35,6 +36,36 @@ def _query_pairs(query: str) -> list[tuple[str, str]]:
         raise InvalidTrackUrl("invalid query") from error
 
 
+def parse_spotify_short_url(value: str) -> str | None:
+    if not 1 <= len(value) <= 2048 or any(not 33 <= ord(character) <= 126 for character in value):
+        raise InvalidTrackUrl("invalid url characters")
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError as error:
+        raise InvalidTrackUrl("invalid url syntax") from error
+    if host != "spotify.link":
+        return None
+    if (
+        parsed.scheme != "https"
+        or port is not None
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or "%" in parsed.netloc
+        or "%" in parsed.path
+        or "\\" in value
+        or parsed.fragment
+    ):
+        raise InvalidTrackUrl("untrusted url")
+    _query_pairs(parsed.query)
+    matched = _SPOTIFY_SHORT.fullmatch(parsed.path)
+    if matched is None:
+        raise InvalidTrackUrl("invalid spotify short path")
+    return f"https://spotify.link/{matched.group(1)}"
+
+
 def parse_direct_track_url(value: str) -> DirectTrackUrl:
     if not 1 <= len(value) <= 2048 or any(not 33 <= ord(character) <= 126 for character in value):
         raise InvalidTrackUrl("invalid url characters")
@@ -60,7 +91,7 @@ def parse_direct_track_url(value: str) -> DirectTrackUrl:
         raise InvalidTrackUrl("untrusted url")
     pairs = _query_pairs(parsed.query)
 
-    if host in {"youtube.com", "www.youtube.com", "music.youtube.com"}:
+    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
         if parsed.path == "/playlist":
             raise UnsupportedTrackResource("playlist is not a track")
         if parsed.path != "/watch":

@@ -5,7 +5,8 @@ import pytest
 from aiogram.enums import ChatType
 
 from music_bot import main
-from music_bot.models import Provider, Track
+from music_bot.models import DirectTrackUrl, Provider, Track
+from music_bot.url_parser import parse_direct_track_url
 
 
 class FakeMessage:
@@ -108,3 +109,44 @@ async def test_valid_url_uses_direct_job_without_result_session(
     assert len(called) == 1
     assert called[0]["dedupe_active_track"] is True
     assert len(called[0]["request_key"]) == 64
+
+
+@pytest.mark.asyncio
+async def test_spotify_short_link_resolves_before_metadata_and_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = main.MusicBot.__new__(main.MusicBot)
+    app.limiter = Limiter()
+    short_calls: list[str] = []
+    jobs: list[Track] = []
+
+    class ShortResolver:
+        async def resolve(self, url: str) -> object:
+            short_calls.append(url)
+            return parse_direct_track_url("https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl")
+
+    class TrackResolver:
+        async def resolve(self, direct: object) -> Track:
+            assert isinstance(direct, DirectTrackUrl)
+            assert direct.track_id == "11dFghVXANMlKmJXsNCbNl"
+            return Track(
+                provider=Provider.SPOTIFY,
+                provider_id="11dFghVXANMlKmJXsNCbNl",
+                title="Example Song",
+                artist="Example Artist",
+                url="https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl",
+                duration_seconds=180,
+                direct=True,
+            )
+
+    async def schedule(*args: object, **kwargs: Any) -> None:
+        assert isinstance(args[5], Track)
+        jobs.append(args[5])
+
+    app.short_links = ShortResolver()
+    app.direct = TrackResolver()
+    monkeypatch.setattr(main.MusicBot, "_schedule_download", schedule)
+    await app.on_message(FakeMessage("https://spotify.link/AbC123?si=tracker"))
+    assert short_calls == ["https://spotify.link/AbC123"]
+    assert len(jobs) == 1
+    assert jobs[0].provider is Provider.SPOTIFY

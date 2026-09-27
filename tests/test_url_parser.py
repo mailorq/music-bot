@@ -6,6 +6,7 @@ from music_bot.url_parser import (
     UnsupportedTrackResource,
     looks_like_url,
     parse_direct_track_url,
+    parse_spotify_short_url,
 )
 
 
@@ -20,6 +21,12 @@ from music_bot.url_parser import (
         ),
         (
             "https://youtu.be/dQw4w9WgXcQ?si=sample",
+            Provider.YOUTUBE,
+            "dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        ),
+        (
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=RD123",
             Provider.YOUTUBE,
             "dQw4w9WgXcQ",
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -85,6 +92,7 @@ def test_direct_track_url_is_canonical(
         "https://soundcloud.com/artist/example-track\nhttps://evil.com",
         "https://music.apple.com/us/song/example/123?i=456",
         "https://music.apple.com/us/song/example/123?i=123&i=123",
+        "https://www.youtube.com/shorts/dQw4w9WgXcQ",
     ],
 )
 def test_untrusted_or_ambiguous_urls_are_rejected(url: str) -> None:
@@ -115,3 +123,32 @@ def test_url_like_text_is_not_routed_to_catalog_search() -> None:
     assert not looks_like_url("Oasis Wonderwall")
     assert not looks_like_url("Mr. Brightside")
     assert looks_like_url("example.org")
+
+
+def test_spotify_short_url_is_canonicalized_without_network() -> None:
+    assert (
+        parse_spotify_short_url("https://spotify.link/AbC_12-?si=example")
+        == "https://spotify.link/AbC_12-"
+    )
+    assert parse_spotify_short_url("https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl") is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://spotify.link/AbC12",
+        "https://spotify.link:443/AbC12",
+        "https://user@spotify.link/AbC12",
+        "https://spotify.link/%2e%2e/AbC12",
+        "https://spotify.link/AbC12#fragment",
+        "https://spotify.link/AbC12\nhttps://evil.com",
+        "https://spotify.link/AbC12?si=a&si=b&si=c&si=d&si=e&si=f&si=g&si=h&si=i",
+    ],
+)
+def test_spotify_short_url_rejects_untrusted_forms(url: str) -> None:
+    with pytest.raises(InvalidTrackUrl):
+        parse_spotify_short_url(url)
+
+
+def test_spoofed_spotify_short_host_is_not_classified_as_trusted() -> None:
+    assert parse_spotify_short_url("https://spotify.link.evil.com/AbC12") is None
