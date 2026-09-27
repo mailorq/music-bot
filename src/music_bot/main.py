@@ -235,18 +235,6 @@ class MusicBot:
                 DIRECT_REQUESTS.labels("provider_limited").inc()
                 await message.answer("источник временно занят. попробуй позже")
                 return
-            existing = await asyncio.wait_for(
-                get_download_status(self.sessions, request_key),
-                timeout=_DOWNLOAD_STATUS_TIMEOUT_SECONDS,
-            )
-            if existing is not None:
-                DIRECT_REQUESTS.labels("replay").inc()
-                await message.answer(
-                    "задание уже принято"
-                    if existing != "failed"
-                    else "загрузка не удалась. пришли ссылку еще раз"
-                )
-                return
             track = await self.direct.resolve(direct)
         except DirectMetadataInvalid, ValidationError:
             DIRECT_REQUESTS.labels("invalid_metadata").inc()
@@ -393,7 +381,11 @@ class MusicBot:
             if existing is not None:
                 status_text = {
                     "sent": "mp3 уже отправлен",
-                    "failed": "загрузка не удалась. повтори поиск",
+                    "failed": (
+                        "загрузка не удалась. пришли ссылку еще раз"
+                        if track.direct
+                        else "загрузка не удалась. повтори поиск"
+                    ),
                     "pending": "задание уже принято",
                     "processing": "задание уже обрабатывается",
                 }
@@ -430,7 +422,11 @@ class MusicBot:
                 await self._refund_download(user_id, request_key)
                 reserved = False
                 await message.answer(
-                    "загрузка не удалась. повтори поиск"
+                    (
+                        "загрузка не удалась. пришли ссылку еще раз"
+                        if track.direct
+                        else "загрузка не удалась. повтори поиск"
+                    )
                     if job.status == "failed"
                     else "задание уже принято"
                 )
