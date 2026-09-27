@@ -91,7 +91,7 @@ class BotUser(HttpUser):
             else "Oasis Wonderwall"
         )
         self._webhook(_message_update(user_id, query), "search/cold-or-hot")
-        self._callback_data(user_id, "view")
+        self._callback_data(user_id, "download")
 
     @task(1)
     @tag("catalog")
@@ -103,7 +103,7 @@ class BotUser(HttpUser):
         ):
             user_id = next_id()
             self._webhook(_message_update(user_id, query), f"search/{source}")
-            self._callback_data(user_id, "view", source)
+            self._callback_data(user_id, "download", source)
 
     @task(1)
     @tag("security")
@@ -120,9 +120,61 @@ class BotUser(HttpUser):
     def replay_download(self) -> None:
         user_id = next_id()
         self._webhook(_message_update(user_id, "Oasis Wonderwall"), "search/before-download")
-        view = self._callback_data(user_id, "view")
-        self._webhook(_callback_update(user_id, view), "result/view")
         download = self._callback_data(user_id, "download")
         payload = _callback_update(user_id, download)
         self._webhook(payload, "download/first")
         self._webhook(payload, "download/replay")
+
+    @task(4)
+    @tag("direct", "write")
+    def direct_track(self) -> None:
+        user_id = next_id()
+        identifier = f"{user_id:011d}"[-11:]
+        urls = (
+            f"https://music.youtube.com/watch?v={identifier}&list=PL123",
+            "https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl",
+            "https://music.apple.com/us/song/example/987654",
+            "https://soundcloud.com/artist/example-track",
+            "https://artist.bandcamp.com/track/example-track",
+        )
+        self._webhook(_message_update(user_id, urls[user_id % len(urls)]), "direct/valid")
+        for attempt in range(10):
+            with self.client.get(
+                f"http://telegram-stub:8081/reply/{user_id}",
+                name="stub/direct-reply",
+                catch_response=True,
+                timeout=2,
+            ) as response:
+                if response.status_code == 200:
+                    body = str(response.json()["text"])
+                    if any(word in body for word in ("задание", "очередь", "источник", "лимит")):
+                        response.success()
+                    else:
+                        response.failure(f"unexpected direct reply: {body}")
+                    return
+                if response.status_code == 404 and attempt < 9:
+                    response.success()
+                else:
+                    response.failure("direct reply was not captured")
+            time.sleep(0.1)
+
+    @task(1)
+    @tag("direct", "security")
+    def reject_untrusted_direct_url(self) -> None:
+        user_id = next_id()
+        self._webhook(
+            _message_update(
+                user_id, "https://open.spotify.com.evil.com/track/11dFghVXANMlKmJXsNCbNl"
+            ),
+            "direct/rejected",
+        )
+        with self.client.get(
+            f"http://telegram-stub:8081/reply/{user_id}",
+            name="stub/rejected-reply",
+            catch_response=True,
+            timeout=2,
+        ) as response:
+            if response.status_code == 404:
+                response.success()
+            else:
+                response.failure("untrusted url caused telegram reply")

@@ -1,12 +1,15 @@
+import asyncio
 import hashlib
+from typing import cast
 
 from aiogram.client.telegram import TelegramAPIServer
 
 from music_bot.config import Settings
+from music_bot.direct import DirectResolver
 from music_bot.logging_config import configure_logging
 from music_bot.main import MusicBot
 from music_bot.metrics import start_metrics
-from music_bot.models import Provider, Track
+from music_bot.models import DirectTrackUrl, Provider, Track
 from music_bot.search import SearchService
 
 
@@ -45,12 +48,29 @@ class SyntheticProvider:
         ][:limit]
 
 
+class SyntheticDirectResolver:
+    async def resolve(self, direct: DirectTrackUrl) -> Track:
+        return Track(
+            provider=direct.provider,
+            provider_id=direct.track_id,
+            duration_seconds=180,
+            title="Direct track",
+            artist="load test",
+            url=direct.clean_url,
+            direct=True,
+        )
+
+    async def aclose(self) -> None:
+        return None
+
+
 def run() -> None:
     settings = Settings()
     configure_logging(settings.bot_token.get_secret_value())
     start_metrics(settings.metrics_port)
     app = MusicBot(settings)
     app.bot.session.api = TelegramAPIServer.from_base("http://telegram-stub:8081")
+    asyncio.run(app.search.aclose())
     app.search = SearchService(
         [
             SyntheticProvider(Provider.YOUTUBE_MUSIC),
@@ -60,6 +80,7 @@ def run() -> None:
         youtube_fallback=SyntheticProvider(Provider.YOUTUBE),
         timeout_seconds=2,
     )
+    app.direct = cast(DirectResolver, SyntheticDirectResolver())
     app.run_webhook()
 
 
