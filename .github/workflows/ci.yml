@@ -185,6 +185,19 @@ jobs:
       - run: |
           active=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) between 1 and 20 from download_jobs")
           test "$active" = t
+          direct=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) from download_jobs where track_data->>'direct' = 'true'")
+          test "$direct" -gt 0
+          duplicates=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) from (select user_id, track_data->>'provider' as provider, track_data->>'provider_id' as track_id from download_jobs where status in ('pending','processing') group by user_id, provider, track_id having count(*) > 1) as repeated")
+          test "$duplicates" -eq 0
+      - name: verify direct outbox dispatch to rabbitmq
+        run: |
+          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest up -d dispatcher beat
+          for attempt in $(seq 1 30); do
+            ready=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T rabbitmq rabbitmqctl list_queues -q name messages_ready | awk '$1 == "music-downloads" {print $2}')
+            if [ "${ready:-0}" -gt 0 ]; then break; fi
+            sleep 1
+          done
+          test "${ready:-0}" -gt 0
       - if: failure()
         run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest logs --no-color --tail=100 bot telegram-stub
       - if: always()

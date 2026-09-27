@@ -137,7 +137,10 @@ class BotUser(HttpUser):
             "https://soundcloud.com/artist/example-track",
             "https://artist.bandcamp.com/track/example-track",
         )
-        self._webhook(_message_update(user_id, urls[user_id % len(urls)]), "direct/valid")
+        payload = _message_update(user_id, urls[user_id % len(urls)])
+        self._webhook(payload, "direct/valid")
+        if user_id % len(urls) == 0:
+            self._webhook(payload, "direct/replay")
         for attempt in range(10):
             with self.client.get(
                 f"http://telegram-stub:8081/reply/{user_id}",
