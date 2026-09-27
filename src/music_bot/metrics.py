@@ -22,6 +22,7 @@ CALLBACK_REQUESTS = Counter(
     "music_callback_requests_total", "result callback requests", ["outcome"]
 )
 DOWNLOAD_ENQUEUE = Counter("music_download_enqueue_total", "download enqueue attempts", ["outcome"])
+DIRECT_REQUESTS = Counter("music_direct_requests_total", "direct url requests", ["outcome"])
 
 
 def start_metrics(port: int) -> None:

@@ -72,6 +72,34 @@ async def test_concurrent_enqueue_and_claim_preserve_single_job() -> None:
         sync_sessions.kw["bind"].dispose()
 
 
+async def test_direct_messages_share_active_job_and_allow_terminal_retry() -> None:
+    sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
+    keys = [uuid.uuid4().hex for _ in range(3)]
+    track = _track().model_copy(update={"direct": True})
+    try:
+        jobs = await asyncio.gather(
+            *(
+                enqueue_download(sessions, key, 9981, 9981, track, dedupe_active_track=True)
+                for key in keys[:2]
+            )
+        )
+        assert jobs[0].id == jobs[1].id
+        assert sum(job.created for job in jobs) == 1
+        async with sessions.begin() as session:
+            await session.execute(
+                update(DownloadJob).where(DownloadJob.id == jobs[0].id).values(status="failed")
+            )
+        retry = await enqueue_download(
+            sessions, keys[2], 9981, 9981, track, dedupe_active_track=True
+        )
+        assert retry.created
+        assert retry.id != jobs[0].id
+    finally:
+        async with sessions.begin() as session:
+            await session.execute(delete(DownloadJob).where(DownloadJob.request_key.in_(keys)))
+        await engine.dispose()
+
+
 async def test_dispatch_rotates_jobs_and_failed_job_cannot_restart() -> None:
     async_sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
     sync_sessions = create_sync_sessions(os.environ["TEST_DATABASE_SYNC_URL"])

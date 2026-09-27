@@ -1,0 +1,94 @@
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from aiogram.enums import ChatType
+
+from music_bot import main
+from music_bot.models import Provider, Track
+
+
+class FakeMessage:
+    def __init__(self, text: str, message_id: int = 11) -> None:
+        self.text = text
+        self.message_id = message_id
+        self.chat = SimpleNamespace(id=42, type=ChatType.PRIVATE)
+        self.from_user = SimpleNamespace(id=42)
+        self.entities: list[object] = []
+        self.replies: list[str] = []
+
+    async def answer(self, text: str, **kwargs: object) -> None:
+        self.replies.append(text)
+
+
+class Limiter:
+    async def allow_message(self, user_id: int) -> bool:
+        return True
+
+    async def allow_direct_lookup(self, user_id: int) -> bool:
+        return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://malicious.com/test",
+        "https://open.spotify.com.evil.com/track/11dFghVXANMlKmJXsNCbNl",
+        "https://127.0.0.1/test",
+        "https://youtube.com/watch?v=xxx&list=PL123",
+        "https://example.org/track/song",
+    ],
+)
+async def test_untrusted_url_is_dropped_before_network(url: str) -> None:
+    app = main.MusicBot.__new__(main.MusicBot)
+    app.limiter = Limiter()
+    message = FakeMessage(url)
+    await app.on_message(message)
+    assert message.replies == []
+
+
+@pytest.mark.asyncio
+async def test_trusted_album_is_rejected_at_boundary() -> None:
+    app = main.MusicBot.__new__(main.MusicBot)
+    app.limiter = Limiter()
+    message = FakeMessage("https://open.spotify.com/album/11dFghVXANMlKmJXsNCbNl")
+    await app.on_message(message)
+    assert "альбомы" in message.replies[0]
+
+
+@pytest.mark.asyncio
+async def test_valid_url_uses_direct_job_without_result_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = main.MusicBot.__new__(main.MusicBot)
+    app.limiter = Limiter()
+    app.sessions = object()
+    called: list[dict[str, Any]] = []
+
+    class Resolver:
+        async def resolve(self, direct: object) -> Track:
+            return Track(
+                provider=Provider.YOUTUBE_MUSIC,
+                provider_id="dQw4w9WgXcQ",
+                title="Never Gonna Give You Up",
+                artist="Rick Astley",
+                url="https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+                duration_seconds=212,
+                direct=True,
+            )
+
+    async def status(*args: object) -> None:
+        return None
+
+    async def schedule(*args: object, **kwargs: Any) -> None:
+        called.append(kwargs)
+
+    app.direct = Resolver()
+    monkeypatch.setattr(main, "get_download_status", status)
+    monkeypatch.setattr(main.MusicBot, "_schedule_download", schedule)
+    message = FakeMessage("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123")
+    await app.on_message(message)
+    assert len(called) == 1
+    assert called[0]["dedupe_active_track"] is True
+    assert len(called[0]["request_key"]) == 64

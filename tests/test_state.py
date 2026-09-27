@@ -141,7 +141,8 @@ def test_search_result_view_escapes_provider_text() -> None:
     assert "&lt;song&gt;" in text
     assert "a &amp; b" in text
     assert "<song>" not in text
-    assert markup.inline_keyboard[0][0].callback_data == "view:abcdefghijkl:0"
+    assert markup.inline_keyboard[0][0].url == track.url
+    assert markup.inline_keyboard[0][1].callback_data == "download:abcdefghijkl:0"
 
 
 def test_track_detail_exposes_link_and_download_action() -> None:

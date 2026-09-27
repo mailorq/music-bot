@@ -15,9 +15,8 @@ def search_results_view(tracks: list[Track], token: str) -> tuple[str, InlineKey
         lines.append(f"{index + 1}. <b>{title}</b> - {artist} [{source}]")
         buttons.append(
             [
-                InlineKeyboardButton(
-                    text=f"{index + 1}. подробнее", callback_data=f"view:{token}:{index}"
-                )
+                InlineKeyboardButton(text=f"{index + 1}. открыть трек", url=track.url),
+                InlineKeyboardButton(text="скачать mp3", callback_data=f"download:{token}:{index}"),
             ]
         )
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=buttons)

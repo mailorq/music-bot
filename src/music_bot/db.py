@@ -109,6 +109,7 @@ async def enqueue_download(
     user_id: int,
     chat_id: int,
     track: Track,
+    dedupe_active_track: bool = False,
 ) -> EnqueuedDownload:
     job_id = uuid.uuid4()
     now = datetime.now(UTC)
@@ -139,6 +140,17 @@ async def enqueue_download(
             if existing is not None:
                 return EnqueuedDownload(existing.id, existing.status, False)
             active = DownloadJob.status.in_(("pending", "processing"))
+            if dedupe_active_track:
+                duplicate = await session.scalar(
+                    select(DownloadJob).where(
+                        active,
+                        DownloadJob.user_id == user_id,
+                        DownloadJob.track_data["provider"].as_string() == track.provider.value,
+                        DownloadJob.track_data["provider_id"].as_string() == track.provider_id,
+                    )
+                )
+                if duplicate is not None:
+                    return EnqueuedDownload(duplicate.id, duplicate.status, False)
             total = await session.scalar(
                 select(func.count()).select_from(DownloadJob).where(active)
             )

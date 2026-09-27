@@ -285,6 +285,22 @@ class RateLimiter:
         )
         return allowed == 1
 
+    async def allow_direct_lookup(self, user_id: int) -> bool:
+        allowed = await cast(
+            Awaitable[int],
+            self._redis.eval(
+                _TOKEN_BUCKET,
+                2,
+                f"rate:direct:user:{user_id}",
+                "rate:direct:global",
+                3,
+                10_000,
+                20,
+                1_000,
+            ),
+        )
+        return allowed == 1
+
     async def allow_upstream_search(self, per_second: int) -> bool:
         allowed = await cast(
             Awaitable[int],

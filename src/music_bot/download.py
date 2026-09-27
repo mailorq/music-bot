@@ -10,6 +10,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
 from music_bot.models import ARTWORK_HOSTS, Provider, Track
+from music_bot.url_parser import InvalidTrackUrl, UnsupportedTrackResource, parse_direct_track_url
 
 _MAX_SOURCE_BYTES = 100 * 1024 * 1024
 _MAX_AUDIO_SECONDS = 20 * 60
@@ -28,6 +29,8 @@ class Mp3Downloader:
 
     def download(self, track: Track, directory: Path) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
+        if track.direct and not self._valid_direct_identity(track, track.url):
+            raise DownloadError("direct track identity is invalid")
         source_url = self._source_url(track)
         options: dict[str, Any] = {
             "format": "bestaudio/best",
@@ -65,8 +68,24 @@ class Mp3Downloader:
                     track, webpage_url
                 ):
                     raise DownloadError("invalid source url")
+                if (
+                    track.direct
+                    and track.provider not in {Provider.SPOTIFY, Provider.ITUNES}
+                    and not self._valid_direct_identity(track, webpage_url)
+                ):
+                    raise DownloadError("direct source identity changed")
                 downloaded = ydl.extract_info(webpage_url, download=True)
                 download_info = _single_info(downloaded)
+                downloaded_url = download_info.get("webpage_url")
+                if (
+                    track.direct
+                    and track.provider not in {Provider.SPOTIFY, Provider.ITUNES}
+                    and (
+                        not isinstance(downloaded_url, str)
+                        or not self._valid_direct_identity(track, downloaded_url)
+                    )
+                ):
+                    raise DownloadError("downloaded source identity changed")
                 source = Path(ydl.prepare_filename(download_info)).resolve()
         except YtDlpDownloadError as error:
             raise DownloadError("source download failed") from error
@@ -178,6 +197,21 @@ class Mp3Downloader:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=240,
+        )
+
+    @staticmethod
+    def _valid_direct_identity(track: Track, url: str) -> bool:
+        try:
+            direct = parse_direct_track_url(url)
+        except InvalidTrackUrl, UnsupportedTrackResource:
+            return False
+        return (
+            direct.track_id == track.provider_id
+            and (
+                direct.provider is track.provider
+                or {direct.provider, track.provider} == {Provider.YOUTUBE, Provider.YOUTUBE_MUSIC}
+            )
+            and (url != track.url or direct.clean_url == track.url)
         )
 
     @staticmethod
@@ -300,8 +334,5 @@ def _single_info(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise DownloadError("source metadata is missing")
     if "entries" in raw:
-        entries = raw["entries"]
-        if not isinstance(entries, list) or not entries:
-            raise DownloadError("source is empty")
-        return _single_info(entries[0])
+        raise DownloadError("playlist is not a single track")
     return cast(dict[str, Any], raw)

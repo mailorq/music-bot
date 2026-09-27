@@ -10,7 +10,7 @@ from typing import cast
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ChatType, ParseMode
+from aiogram.enums import ChatType, MessageEntityType, ParseMode
 from aiogram.filters import CommandStart
 from aiogram.types import CallbackQuery, Message
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
@@ -29,9 +29,11 @@ from music_bot.db import (
     enqueue_download,
     get_download_status,
 )
+from music_bot.direct import DirectMetadataBusy, DirectMetadataInvalid, DirectResolver
 from music_bot.logging_config import configure_logging
 from music_bot.metrics import (
     CALLBACK_REQUESTS,
+    DIRECT_REQUESTS,
     DOWNLOAD_ENQUEUE,
     SEARCH_CACHE,
     SEARCH_LATENCY,
@@ -50,6 +52,12 @@ from music_bot.providers import (
 )
 from music_bot.search import SearchBusyError, SearchService
 from music_bot.state import RateLimiter, ResultStore, SearchCache
+from music_bot.url_parser import (
+    InvalidTrackUrl,
+    UnsupportedTrackResource,
+    looks_like_url,
+    parse_direct_track_url,
+)
 from music_bot.views import search_results_view, track_detail_view
 
 logger = logging.getLogger(__name__)
@@ -108,6 +116,10 @@ class MusicBot:
                     settings.spotify_client_secret.get_secret_value(),
                 )
             )
+        self.direct = DirectResolver(
+            next((item for item in providers if isinstance(item, SpotifyProvider)), None),
+            next((item for item in providers if isinstance(item, SoundcloudProvider)), None),
+        )
         self.search = SearchService(
             providers,
             timeout_seconds=settings.search_timeout_seconds,
@@ -133,7 +145,7 @@ class MusicBot:
         except RedisError:
             logger.error("redis unavailable during start")
             return
-        await message.answer("пришли название песни. я найду похожие треки на доступных площадках")
+        await message.answer("пришли название песни или ссылку на один трек")
 
     async def on_message(self, message: Message) -> None:
         if message.chat.type != ChatType.PRIVATE or message.from_user is None:
@@ -148,6 +160,12 @@ class MusicBot:
         if message.text is None:
             SEARCH_REQUESTS.labels("invalid_type").inc()
             await message.answer("принимаю только текстовое название песни")
+            return
+        if looks_like_url(message.text) or any(
+            entity.type in {MessageEntityType.URL, MessageEntityType.TEXT_LINK}
+            for entity in message.entities or []
+        ):
+            await self._handle_direct_url(message)
             return
         try:
             query = SearchQuery(text=message.text).text
@@ -189,6 +207,75 @@ class MusicBot:
             return
         text, markup = search_results_view(tracks, token)
         await message.answer(text, reply_markup=markup)
+
+    async def _handle_direct_url(self, message: Message) -> None:
+        if message.from_user is None or message.text is None:
+            return
+        try:
+            direct = parse_direct_track_url(message.text)
+        except UnsupportedTrackResource:
+            DIRECT_REQUESTS.labels("unsupported_resource").inc()
+            await message.answer(
+                "пришли ссылку на один трек. альбомы и плейлисты не поддерживаются"
+            )
+            return
+        except InvalidTrackUrl:
+            DIRECT_REQUESTS.labels("rejected").inc()
+            return
+
+        user_id = message.from_user.id
+        request_key = hashlib.sha256(
+            f"direct:{user_id}:{message.chat.id}:{message.message_id}".encode()
+        ).hexdigest()
+        try:
+            if not await self.limiter.allow_direct_lookup(user_id):
+                DIRECT_REQUESTS.labels("rate_limited").inc()
+                return
+            if direct.provider is Provider.ITUNES and not await self.limiter.allow_itunes_search():
+                DIRECT_REQUESTS.labels("provider_limited").inc()
+                await message.answer("источник временно занят. попробуй позже")
+                return
+            existing = await asyncio.wait_for(
+                get_download_status(self.sessions, request_key),
+                timeout=_DOWNLOAD_STATUS_TIMEOUT_SECONDS,
+            )
+            if existing is not None:
+                DIRECT_REQUESTS.labels("replay").inc()
+                await message.answer(
+                    "задание уже принято"
+                    if existing != "failed"
+                    else "загрузка не удалась. пришли ссылку еще раз"
+                )
+                return
+            track = await self.direct.resolve(direct)
+        except DirectMetadataInvalid, ValidationError:
+            DIRECT_REQUESTS.labels("invalid_metadata").inc()
+            await message.answer(
+                "не удалось получить одиночный трек длительностью от 30 до 1200 секунд"
+            )
+            return
+        except DirectMetadataBusy:
+            DIRECT_REQUESTS.labels("busy").inc()
+            await message.answer("источник временно занят. попробуй позже")
+            return
+        except (RedisError, SQLAlchemyError, OSError, TimeoutError) as error:
+            DIRECT_REQUESTS.labels("unavailable").inc()
+            logger.error(
+                "direct track admission failed", extra={"error_type": type(error).__name__}
+            )
+            await message.answer("загрузка временно недоступна")
+            return
+        except Exception as error:
+            DIRECT_REQUESTS.labels("provider_error").inc()
+            logger.warning(
+                "direct metadata lookup failed", extra={"error_type": type(error).__name__}
+            )
+            await message.answer("не удалось получить данные трека")
+            return
+        DIRECT_REQUESTS.labels("ok").inc()
+        await self._schedule_download(
+            message, user_id, "", 0, track, request_key=request_key, dedupe_active_track=True
+        )
 
     async def _search_cached(self, query: str) -> list[Track] | None:
         limit = self.settings.max_search_results
@@ -280,9 +367,17 @@ class MusicBot:
         await callback.message.answer(caption, reply_markup=markup)
 
     async def _schedule_download(
-        self, message: Message, user_id: int, token: str, index: int, track: Track
+        self,
+        message: Message,
+        user_id: int,
+        token: str,
+        index: int,
+        track: Track,
+        request_key: str | None = None,
+        dedupe_active_track: bool = False,
     ) -> None:
-        request_key = hashlib.sha256(f"{user_id}:{token}:{index}".encode()).hexdigest()
+        if request_key is None:
+            request_key = hashlib.sha256(f"{user_id}:{token}:{index}".encode()).hexdigest()
         try:
             await asyncio.wait_for(self._enqueue_slots.acquire(), timeout=0.1)
         except TimeoutError:
@@ -314,10 +409,19 @@ class MusicBot:
                 await message.answer("лимит загрузок исчерпан. попробуй позже")
                 return
             reserved = True
-            job = await asyncio.wait_for(
-                enqueue_download(self.sessions, request_key, user_id, message.chat.id, track),
-                timeout=_DOWNLOAD_ENQUEUE_TIMEOUT_SECONDS,
+            enqueue = (
+                enqueue_download(
+                    self.sessions,
+                    request_key,
+                    user_id,
+                    message.chat.id,
+                    track,
+                    dedupe_active_track=True,
+                )
+                if dedupe_active_track
+                else enqueue_download(self.sessions, request_key, user_id, message.chat.id, track)
             )
+            job = await asyncio.wait_for(enqueue, timeout=_DOWNLOAD_ENQUEUE_TIMEOUT_SECONDS)
             DOWNLOAD_ENQUEUE.labels("ok" if job.created else "duplicate").inc()
             if job.created:
                 reserved = False
@@ -374,6 +478,7 @@ class MusicBot:
                 stack.push_async_callback(self.cache_redis.aclose)
             stack.push_async_callback(self.redis.aclose)
             stack.push_async_callback(self.search.aclose)
+            stack.push_async_callback(self.direct.aclose)
 
     def run_webhook(self) -> None:
         if self.settings.webhook_base_url is None or self.settings.webhook_secret is None:

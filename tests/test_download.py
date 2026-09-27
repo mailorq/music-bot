@@ -419,3 +419,29 @@ def test_download_stops_oversized_stream_without_content_length(
 
     with pytest.raises(download.DownloadError, match="size limit"):
         download.Mp3Downloader().download(_track(), tmp_path)
+
+
+def test_download_rejects_playlist_even_if_extractor_selects_first_entry() -> None:
+    with pytest.raises(download.DownloadError, match="playlist"):
+        download._single_info({"entries": [{"duration": 60}]})
+
+
+def test_direct_download_rejects_changed_track_before_network(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    track = Track(
+        provider=Provider.YOUTUBE_MUSIC,
+        provider_id="dQw4w9WgXcQ",
+        duration_seconds=212,
+        title="Never Gonna Give You Up",
+        artist="Rick Astley",
+        url="https://music.youtube.com/watch?v=abcdefghijk",
+        direct=True,
+    )
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("network must not be used")
+
+    monkeypatch.setattr(download, "YoutubeDL", forbidden)
+    with pytest.raises(download.DownloadError, match="identity"):
+        download.Mp3Downloader().download(track, tmp_path)
