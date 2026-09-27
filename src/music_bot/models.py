@@ -80,6 +80,7 @@ class Track(BaseModel):
     artwork_url: str | None = None
     duration_seconds: int = Field(ge=30, le=1200)
     isrc: str | None = Field(default=None, pattern=r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
+    direct: bool = False
 
     @field_validator("artwork_url")
     @classmethod
@@ -133,3 +134,11 @@ class Track(BaseModel):
         ):
             raise ValueError("invalid track url")
         return self
+
+
+class DirectTrackUrl(BaseModel):
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    provider: Provider
+    track_id: str = Field(min_length=1, max_length=128)
+    clean_url: str = Field(min_length=1, max_length=2048)
