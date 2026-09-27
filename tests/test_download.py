@@ -445,3 +445,38 @@ def test_direct_download_rejects_changed_track_before_network(
     monkeypatch.setattr(download, "YoutubeDL", forbidden)
     with pytest.raises(download.DownloadError, match="identity"):
         download.Mp3Downloader().download(track, tmp_path)
+
+
+def test_direct_download_strips_playlist_fields_before_second_fetch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    clean = "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+    track = Track(
+        provider=Provider.YOUTUBE_MUSIC,
+        provider_id="dQw4w9WgXcQ",
+        duration_seconds=212,
+        title="Never Gonna Give You Up",
+        artist="Rick Astley",
+        url=clean,
+        direct=True,
+    )
+
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool) -> dict[str, object]:
+            if download:
+                assert url == clean
+                raise RuntimeError("second fetch observed")
+            return {"duration": 212, "webpage_url": f"{clean}&list=PL123&index=4"}
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+    with pytest.raises(RuntimeError, match="second fetch observed"):
+        download.Mp3Downloader().download(track, tmp_path)
