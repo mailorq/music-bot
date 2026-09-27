@@ -1,0 +1,160 @@
+import asyncio
+import logging
+import re
+import sys
+from typing import Any
+
+import httpx
+import orjson
+from pydantic import BaseModel, ConfigDict, Field
+
+from music_bot.models import DirectTrackUrl, Provider, Track
+from music_bot.providers import SoundcloudProvider, SpotifyProvider
+
+logger = logging.getLogger(__name__)
+
+
+class DirectMetadataBusy(Exception):
+    pass
+
+
+class DirectMetadataInvalid(Exception):
+    pass
+
+
+class _AppleSong(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    kind: str
+    track_id: int = Field(alias="trackId")
+    track_name: str = Field(alias="trackName")
+    artist_name: str = Field(alias="artistName")
+    track_time_millis: int = Field(alias="trackTimeMillis")
+    artwork_url: str | None = Field(default=None, alias="artworkUrl100")
+    isrc: str | None = None
+
+
+class _AppleLookup(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    results: list[dict[str, Any]]
+
+
+class DirectResolver:
+    def __init__(
+        self,
+        spotify: SpotifyProvider | None,
+        soundcloud: SoundcloudProvider | None,
+        parallelism: int = 8,
+    ) -> None:
+        self._spotify = spotify
+        self._soundcloud = soundcloud
+        self._slots = asyncio.Semaphore(parallelism)
+        self._running: set[asyncio.Task[Track]] = set()
+
+    async def resolve(self, direct: DirectTrackUrl) -> Track:
+        try:
+            await asyncio.wait_for(self._slots.acquire(), timeout=0.05)
+        except TimeoutError as error:
+            raise DirectMetadataBusy from error
+        task = asyncio.create_task(self._resolve(direct))
+        self._running.add(task)
+
+        def release(done: asyncio.Task[Track]) -> None:
+            self._running.discard(done)
+            self._slots.release()
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(release)
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), timeout=9)
+        except TimeoutError as error:
+            raise DirectMetadataBusy from error
+
+    async def _resolve(self, direct: DirectTrackUrl) -> Track:
+        if direct.provider is Provider.SPOTIFY:
+            if self._spotify is None:
+                raise DirectMetadataBusy("spotify credentials are not configured")
+            return await asyncio.to_thread(self._spotify.lookup, direct)
+        if direct.provider is Provider.SOUNDCLOUD:
+            if self._soundcloud is None:
+                raise DirectMetadataBusy("soundcloud credentials are not configured")
+            return await asyncio.to_thread(self._soundcloud.lookup, direct)
+        if direct.provider is Provider.ITUNES:
+            return await self._apple_lookup(direct)
+        return await self._extract(direct)
+
+    @staticmethod
+    async def _apple_lookup(direct: DirectTrackUrl) -> Track:
+        async with httpx.AsyncClient(timeout=3, follow_redirects=False) as client:
+            response = await client.get(
+                "https://itunes.apple.com/lookup",
+                params={"id": direct.track_id, "entity": "song", "limit": 1},
+            )
+            response.raise_for_status()
+            payload = _AppleLookup.model_validate(response.json())
+        for item in payload.results:
+            try:
+                song = _AppleSong.model_validate(item)
+            except ValueError:
+                continue
+            if (
+                song.kind != "song"
+                or str(song.track_id) != direct.track_id
+                or not 30_000 <= song.track_time_millis <= 1_200_000
+            ):
+                continue
+            return Track(
+                provider=Provider.ITUNES,
+                provider_id=direct.track_id,
+                title=song.track_name,
+                artist=song.artist_name,
+                url=direct.clean_url,
+                artwork_url=song.artwork_url,
+                duration_seconds=song.track_time_millis // 1000,
+                isrc=(
+                    song.isrc
+                    if song.isrc is not None
+                    and re.fullmatch(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}", song.isrc)
+                    else None
+                ),
+                direct=True,
+            )
+        raise DirectMetadataInvalid("apple lookup did not return the requested song")
+
+    @staticmethod
+    async def _extract(direct: DirectTrackUrl) -> Track:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "music_bot.direct_extract",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            output, _ = await asyncio.wait_for(
+                process.communicate(orjson.dumps(direct.model_dump(mode="json"))), timeout=8
+            )
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        if process.returncode != 0 or len(output) > 64 * 1024:
+            raise DirectMetadataInvalid("track metadata extraction failed")
+        track = Track.model_validate_json(output)
+        if (
+            not track.direct
+            or track.provider is not direct.provider
+            or track.provider_id != direct.track_id
+            or track.url != direct.clean_url
+        ):
+            raise DirectMetadataInvalid("extracted track identity changed")
+        return track
+
+    async def aclose(self) -> None:
+        if self._running:
+            await asyncio.wait(self._running, timeout=9)
+        if self._running:
+            logger.warning("direct metadata calls still running at shutdown")

@@ -13,12 +13,14 @@ import requests
 import spotipy
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from soundcloud import SoundCloud
+from soundcloud.resource.track import Track as SoundcloudTrack
 from spotipy.cache_handler import MemoryCacheHandler
 from spotipy.oauth2 import SpotifyClientCredentials
 from yt_dlp import YoutubeDL
 from ytmusicapi import YTMusic
 
-from music_bot.models import Provider, Track
+from music_bot.models import DirectTrackUrl, Provider, Track
+from music_bot.url_parser import InvalidTrackUrl, parse_direct_track_url
 
 
 class SearchProvider(Protocol):
@@ -152,6 +154,27 @@ class SpotifyProvider:
                 continue
         return tracks
 
+    def lookup(self, direct: DirectTrackUrl) -> Track:
+        if direct.provider is not self.name:
+            raise ValueError("provider mismatch")
+        parsed = _SpotifyTrack.model_validate(self._client.track(direct.track_id))
+        if (
+            parsed.id != direct.track_id
+            or not parsed.artists
+            or not 30_000 <= parsed.duration_ms <= 1_200_000
+        ):
+            raise ValueError("spotify track metadata is invalid")
+        return Track(
+            provider=self.name,
+            provider_id=direct.track_id,
+            title=parsed.name,
+            artist=", ".join(artist.name for artist in parsed.artists),
+            url=direct.clean_url,
+            artwork_url=parsed.album.images[0].url if parsed.album.images else None,
+            duration_seconds=parsed.duration_ms // 1000,
+            direct=True,
+        )
+
     def close(self) -> None:
         self._client._session.close()
         self._credentials._session.close()
@@ -190,6 +213,39 @@ class SoundcloudProvider:
                 except AttributeError, ValidationError:
                     continue
         return tracks
+
+    def lookup(self, direct: DirectTrackUrl) -> Track:
+        if direct.provider is not self.name:
+            raise ValueError("provider mismatch")
+        client = SoundCloud(client_id=self._client_id)
+        client._session.timeout = 3
+        with closing(client._session):
+            item = client.resolve(direct.clean_url)
+            if not isinstance(item, SoundcloudTrack):
+                raise ValueError("soundcloud url is not a track")
+            try:
+                resolved = parse_direct_track_url(item.permalink_url)
+            except InvalidTrackUrl as error:
+                raise ValueError("soundcloud permalink is invalid") from error
+            if (
+                resolved.provider is not self.name
+                or resolved.track_id != direct.track_id
+                or isinstance(item.duration, bool)
+                or not isinstance(item.duration, int)
+                or not 30_000 <= item.duration <= 1_200_000
+                or getattr(item, "streamable", True) is False
+            ):
+                raise ValueError("soundcloud track metadata is invalid")
+            return Track(
+                provider=self.name,
+                provider_id=direct.track_id,
+                title=item.title,
+                artist=item.user.username,
+                url=direct.clean_url,
+                artwork_url=item.artwork_url,
+                duration_seconds=item.duration // 1000,
+                direct=True,
+            )
 
 
 class _ItunesTrack(_ProviderPayload):
