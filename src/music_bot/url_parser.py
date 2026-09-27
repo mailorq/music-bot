@@ -10,7 +10,6 @@ _APPLE_ALBUM = re.compile(r"/([a-z]{2})/album/([A-Za-z0-9-]+)/([1-9][0-9]{0,19})
 _SOUNDCLOUD_TRACK = re.compile(r"/([A-Za-z0-9_-]{1,60})/([A-Za-z0-9_-]{1,60})/?\Z")
 _BANDCAMP_HOST = re.compile(r"([a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?)\.bandcamp\.com\Z")
 _BANDCAMP_TRACK = re.compile(r"/track/([a-z0-9-]{1,80})/?\Z")
-_URLISH = re.compile(r"[a-z0-9-]+\.[a-z]{2,}(?:/|\b)", re.IGNORECASE)
 
 
 class InvalidTrackUrl(ValueError):
@@ -22,7 +21,7 @@ class UnsupportedTrackResource(ValueError):
 
 
 def looks_like_url(value: str) -> bool:
-    return "://" in value or value.lower().startswith("www.") or _URLISH.search(value) is not None
+    return "://" in value or "." in value
 
 
 def _query_pairs(query: str) -> list[tuple[str, str]]:

@@ -58,6 +58,22 @@ async def test_trusted_album_is_rejected_at_boundary() -> None:
 
 
 @pytest.mark.asyncio
+async def test_oversized_text_is_dropped_before_url_classification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = main.MusicBot.__new__(main.MusicBot)
+    app.limiter = Limiter()
+    message = FakeMessage("a" * 4096)
+
+    def forbidden(value: str) -> bool:
+        raise AssertionError("oversized text reached the url classifier")
+
+    monkeypatch.setattr(main, "looks_like_url", forbidden)
+    await app.on_message(message)
+    assert message.replies == []
+
+
+@pytest.mark.asyncio
 async def test_valid_url_uses_direct_job_without_result_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

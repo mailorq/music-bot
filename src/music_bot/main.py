@@ -161,6 +161,9 @@ class MusicBot:
             SEARCH_REQUESTS.labels("invalid_type").inc()
             await message.answer("принимаю только текстовое название песни")
             return
+        if len(message.text) > 2048:
+            DIRECT_REQUESTS.labels("oversized").inc()
+            return
         if looks_like_url(message.text) or any(
             entity.type in {MessageEntityType.URL, MessageEntityType.TEXT_LINK}
             for entity in message.entities or []
