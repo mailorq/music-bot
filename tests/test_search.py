@@ -41,6 +41,7 @@ def test_query_rejects_unsupported_input(text: str) -> None:
 
 def test_query_accepts_song_title_and_normalizes_spaces() -> None:
     assert SearchQuery(text="  AC DC   Back in Black  ").text == "AC DC Back in Black"
+    assert SearchQuery(text="Mr. Brightside").text == "Mr. Brightside"
 
 
 def test_track_rejects_wrong_provider_host() -> None:

@@ -24,8 +24,10 @@ ARTWORK_HOSTS = frozenset(
 
 
 def _validate_query_characters(value: str) -> None:
-    punctuation = frozenset(" -'&()!,+")
-    for character in value:
+    punctuation = frozenset(" -'&()!,+.")
+    for index, character in enumerate(value):
+        if character == "." and (index == 0 or index + 1 == len(value) or value[index + 1] != " "):
+            raise ValueError("period must separate title words")
         category = unicodedata.category(character)
         if character in {"\ufe0e", "\ufe0f"}:
             raise ValueError("variation selectors are not allowed")

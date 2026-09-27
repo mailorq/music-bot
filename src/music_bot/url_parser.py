@@ -21,7 +21,9 @@ class UnsupportedTrackResource(ValueError):
 
 
 def looks_like_url(value: str) -> bool:
-    return "://" in value or "." in value
+    if "://" in value:
+        return True
+    return any("." in word and not word.endswith(".") for word in value.split())
 
 
 def _query_pairs(query: str) -> list[tuple[str, str]]:

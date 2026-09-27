@@ -113,3 +113,5 @@ def test_url_like_text_is_not_routed_to_catalog_search() -> None:
     assert looks_like_url("https://evil.com/test")
     assert looks_like_url("open.spotify.com/track/example")
     assert not looks_like_url("Oasis Wonderwall")
+    assert not looks_like_url("Mr. Brightside")
+    assert looks_like_url("example.org")
