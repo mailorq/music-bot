@@ -74,7 +74,12 @@ class Mp3Downloader:
                     and not self._valid_direct_identity(track, webpage_url)
                 ):
                     raise DownloadError("direct source identity changed")
-                downloaded = ydl.extract_info(webpage_url, download=True)
+                download_url = (
+                    parse_direct_track_url(webpage_url).clean_url
+                    if track.direct and track.provider not in {Provider.SPOTIFY, Provider.ITUNES}
+                    else webpage_url
+                )
+                downloaded = ydl.extract_info(download_url, download=True)
                 download_info = _single_info(downloaded)
                 downloaded_url = download_info.get("webpage_url")
                 if (
