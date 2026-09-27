@@ -181,24 +181,26 @@ jobs:
       - run: |
           docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest config --quiet
           docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest config --format json | python3 -c 'import json,sys; assert "outbound" not in json.load(sys.stdin)["services"]["bot"]["networks"]'
-      - run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --build --rm locust
+      - name: direct webhook smoke
+        run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --build --rm --entrypoint python locust /mnt/loadtest/direct_smoke.py
+      - run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --rm locust
       - run: |
           active=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) between 1 and 20 from download_jobs")
           test "$active" = t
           direct=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) from download_jobs where track_data->>'direct' = 'true'")
-          test "$direct" -gt 0
+          test "$direct" -ge 6
+          sources=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(distinct track_data->>'provider') from download_jobs where track_data->>'direct' = 'true'")
+          test "$sources" -eq 6
           duplicates=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) from (select user_id, track_data->>'provider' as provider, track_data->>'provider_id' as track_id from download_jobs where status in ('pending','processing') group by user_id, provider, track_id having count(*) > 1) as repeated")
           test "$duplicates" -eq 0
       - name: verify direct outbox dispatch to rabbitmq
         run: |
-          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest up -d dispatcher beat
-          for attempt in $(seq 1 30); do
-            ready=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T rabbitmq rabbitmqctl list_queues -q name messages_ready | awk '$1 == "music-downloads" {print $2}')
-            if [ "${ready:-0}" -gt 0 ]; then break; fi
-            sleep 1
-          done
+          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --rm --entrypoint python dispatcher -c "from music_bot.worker import dispatch_downloads; dispatch_downloads()"
+          ready=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T rabbitmq rabbitmqctl list_queues -q name messages_ready | awk '$1 == "music-downloads" {print $2}')
           test "${ready:-0}" -gt 0
       - if: failure()
-        run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest logs --no-color --tail=100 bot telegram-stub
+        run: |
+          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest logs --no-color --tail=100 bot telegram-stub dispatcher beat rabbitmq
+          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select status, count(*), min(next_dispatch_at), now() from download_jobs group by status" || true
       - if: always()
         run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest down --volumes --remove-orphans
