@@ -56,6 +56,31 @@ async def test_itunes_global_bucket_allows_one_concurrent_search() -> None:
         await other.aclose()
 
 
+async def test_direct_metadata_bucket_is_atomic_across_clients() -> None:
+    redis = Redis.from_url(os.environ["TEST_REDIS_URL"])
+    other = Redis.from_url(os.environ["TEST_REDIS_URL"])
+    user_id = uuid.uuid4().int % 10**12
+    keys = [f"rate:direct:user:{user_id}", "rate:direct:global"]
+    try:
+        await redis.delete(*keys)
+        first = RateLimiter(redis)
+        second = RateLimiter(other)
+        allowed = await asyncio.gather(
+            *(
+                first.allow_direct_lookup(user_id)
+                if index % 2
+                else second.allow_direct_lookup(user_id)
+                for index in range(8)
+            )
+        )
+        assert sum(allowed) == 3
+        assert await redis.pttl(keys[0]) > 0
+    finally:
+        await redis.delete(*keys)
+        await redis.aclose()
+        await other.aclose()
+
+
 async def test_cache_fill_has_single_owner_and_waiters_read_result() -> None:
     redis = Redis.from_url(os.environ["TEST_REDIS_URL"])
     cache = SearchCache(redis)
