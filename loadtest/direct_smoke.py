@@ -78,7 +78,9 @@ def main() -> None:
     accepted = (
         "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123",
         "https://youtu.be/ZrOKjDZOtkA",
+        "https://m.youtube.com/watch?v=abcdefghijk&list=RD123",
         "https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl",
+        "https://spotify.link/AbC123?si=tracker",
         "https://music.apple.com/us/song/example/987654",
         "https://soundcloud.com/artist/example-track",
         "https://artist.bandcamp.com/track/example-track",
@@ -91,7 +93,7 @@ def main() -> None:
             assert webhook(user_id, url) == 200
             assert reply(user_id) == "задание уже принято"
 
-    print("direct webhook smoke passed for six providers, rejection and replay")
+    print("direct webhook smoke passed for six providers and eight url forms")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@ from music_bot.main import MusicBot
 from music_bot.metrics import start_metrics
 from music_bot.models import DirectTrackUrl, Provider, Track
 from music_bot.search import SearchService
+from music_bot.url_parser import parse_direct_track_url
+from music_bot.url_resolver import SpotifyShortResolver
 
 
 class SyntheticProvider:
@@ -64,6 +66,13 @@ class SyntheticDirectResolver:
         return None
 
 
+class SyntheticShortResolver:
+    async def resolve(self, short_url: str) -> DirectTrackUrl:
+        if short_url != "https://spotify.link/AbC123":
+            raise ValueError("unexpected short link")
+        return parse_direct_track_url("https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl")
+
+
 def run() -> None:
     settings = Settings()
     configure_logging(settings.bot_token.get_secret_value())
@@ -81,6 +90,7 @@ def run() -> None:
         timeout_seconds=2,
     )
     app.direct = cast(DirectResolver, SyntheticDirectResolver())
+    app.short_links = cast(SpotifyShortResolver, SyntheticShortResolver())
     app.run_webhook()
 
 

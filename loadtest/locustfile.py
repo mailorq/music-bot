@@ -132,7 +132,9 @@ class BotUser(HttpUser):
         identifier = f"{user_id:011d}"[-11:]
         urls = (
             f"https://music.youtube.com/watch?v={identifier}&list=PL123",
+            f"https://m.youtube.com/watch?v={identifier}&list=RD123",
             "https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl",
+            "https://spotify.link/AbC123?si=tracker",
             "https://music.apple.com/us/song/example/987654",
             "https://soundcloud.com/artist/example-track",
             "https://artist.bandcamp.com/track/example-track",
