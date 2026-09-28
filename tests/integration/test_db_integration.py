@@ -17,6 +17,7 @@ from music_bot.db import (
     fail_download,
     finish_download,
     purge_terminal_downloads,
+    retry_dispatch,
 )
 from music_bot.models import Provider, Track
 
@@ -124,6 +125,38 @@ async def test_dispatch_rotates_jobs_and_failed_job_cannot_restart() -> None:
     finally:
         async with async_sessions.begin() as session:
             await session.execute(delete(DownloadJob).where(DownloadJob.request_key.in_(keys)))
+        await engine.dispose()
+        sync_sessions.kw["bind"].dispose()
+
+
+async def test_failed_publish_retries_soon_without_reopening_terminal_job() -> None:
+    async_sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
+    sync_sessions = create_sync_sessions(os.environ["TEST_DATABASE_SYNC_URL"])
+    key = uuid.uuid4().hex
+    try:
+        job = await enqueue_download(async_sessions, key, 910, 910, _track())
+        with sync_sessions() as session:
+            assert job.id in due_downloads(session)
+        with sync_sessions() as session:
+            retry_dispatch(session, job.id)
+        async with async_sessions() as session:
+            row = await session.get(DownloadJob, job.id)
+            assert row is not None
+            assert row.next_dispatch_at <= datetime.now(UTC) + timedelta(seconds=5)
+            next_dispatch = row.next_dispatch_at
+        async with async_sessions.begin() as session:
+            await session.execute(
+                update(DownloadJob).where(DownloadJob.id == job.id).values(status="failed")
+            )
+        with sync_sessions() as session:
+            retry_dispatch(session, job.id)
+        async with async_sessions() as session:
+            row = await session.get(DownloadJob, job.id)
+            assert row is not None
+            assert row.next_dispatch_at == next_dispatch
+    finally:
+        async with async_sessions.begin() as session:
+            await session.execute(delete(DownloadJob).where(DownloadJob.request_key == key))
         await engine.dispose()
         sync_sessions.kw["bind"].dispose()
 

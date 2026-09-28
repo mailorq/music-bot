@@ -55,10 +55,9 @@ def test_conversion_timeout_fails_job_and_removes_temporary_files(
     def session() -> Iterator[object]:
         yield object()
 
-    class Downloader:
-        def download(self, track: Track, directory: Path) -> Path:
-            (directory / "source.webm").write_bytes(b"partial")
-            raise subprocess.TimeoutExpired("ffmpeg", 240)
+    def prepare(track: Track, directory: Path) -> Path:
+        (directory / "source.webm").write_bytes(b"partial")
+        raise subprocess.TimeoutExpired("media job", 450)
 
     monkeypatch.setattr(worker, "sessions", session)
     monkeypatch.setattr(
@@ -68,7 +67,7 @@ def test_conversion_timeout_fails_job_and_removes_temporary_files(
             status="processing", attempts=1, chat_id=42, track_data=track.model_dump(mode="json")
         ),
     )
-    monkeypatch.setattr(worker, "Mp3Downloader", Downloader)
+    monkeypatch.setattr(worker, "_prepare_mp3", prepare)
     monkeypatch.setattr(
         worker, "TemporaryDirectory", lambda prefix: TemporaryDirectory(prefix=prefix, dir=tmp_path)
     )

@@ -77,6 +77,25 @@ jobs:
               time.sleep(0.1)
           else:
               raise AssertionError("ffmpeg survived worker death")
+          python_code = (
+              "import subprocess,time; "
+              "p=subprocess.Popen(['python-guard','-c','import time; time.sleep(30)']); "
+              "print(p.pid,flush=True); time.sleep(30)"
+          )
+          parent = subprocess.Popen([sys.executable, "-c", python_code], stdout=subprocess.PIPE, text=True)
+          assert parent.stdout is not None
+          child_pid = int(parent.stdout.readline())
+          state_file = Path(f"/proc/{child_pid}/stat")
+          time.sleep(0.2)
+          assert running()
+          parent.kill()
+          parent.wait(timeout=3)
+          for _ in range(30):
+              if not running():
+                  break
+              time.sleep(0.1)
+          else:
+              raise AssertionError("python child survived worker death")
           PY
       - name: compose runtime smoke
         timeout-minutes: 10

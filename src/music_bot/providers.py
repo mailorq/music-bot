@@ -1,6 +1,5 @@
 import re
 import subprocess
-import sys
 from contextlib import closing
 from functools import partial
 from itertools import islice
@@ -18,6 +17,7 @@ from spotipy.oauth2 import SpotifyClientCredentials
 from ytmusicapi import YTMusic
 
 from music_bot.models import DirectTrackUrl, Provider, Track
+from music_bot.processes import python_child
 from music_bot.url_parser import InvalidTrackUrl, parse_direct_track_url
 
 
@@ -304,7 +304,7 @@ class BandcampAdapter:
 
     def search(self, query: str, limit: int) -> list[Track]:
         completed = subprocess.run(
-            [sys.executable, "-m", "music_bot.bandcamp_search"],
+            python_child("music_bot.bandcamp_search"),
             input=orjson.dumps({"query": query, "limit": min(limit, 3)}),
             check=True,
             stdout=subprocess.PIPE,
@@ -319,7 +319,7 @@ class YoutubeSearchProvider:
 
     def search(self, query: str, limit: int) -> list[Track]:
         completed = subprocess.run(
-            [sys.executable, "-m", "music_bot.youtube_search"],
+            python_child("music_bot.youtube_search"),
             input=orjson.dumps({"query": query, "limit": min(limit, 5)}),
             check=True,
             stdout=subprocess.PIPE,

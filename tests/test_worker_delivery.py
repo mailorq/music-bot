@@ -124,10 +124,11 @@ def test_exhausted_claim_notifies_without_media_work(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(worker, "sessions", MagicMock())
     monkeypatch.setattr(worker, "claim_download", claim)
     monkeypatch.setattr(worker, "_notify_failure", notify)
-    monkeypatch.setattr(worker.Mp3Downloader, "download", download)
+    monkeypatch.setattr(worker, "_prepare_mp3", download)
 
     worker.run_download(str(job_id))
 
     claim.assert_called_once()
     notify.assert_called_once_with(42)
     download.assert_not_called()
+

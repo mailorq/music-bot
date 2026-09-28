@@ -28,6 +28,7 @@ RUN apt-get update \
     && chown app:app /var/log/music-bot
 COPY --from=media-guard /ffmpeg_guard /usr/local/bin/ffmpeg
 COPY --from=media-guard /ffmpeg_guard /usr/local/bin/ffprobe
+COPY --from=media-guard /ffmpeg_guard /usr/local/bin/python-guard
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY alembic.ini ./

@@ -32,8 +32,9 @@ async def test_dispatch_publishes_pending_job_to_rabbitmq(monkeypatch: pytest.Mo
         queue_name = f"test-{uuid.uuid4().hex}"
         send_task = worker.celery_app.send_task
 
-        def send_to_test_queue(name: str, args: list[str]) -> object:
-            return send_task(name, args=args, queue=queue_name)
+        def send_to_test_queue(name: str, args: list[str], expires: int) -> object:
+            assert expires == 125
+            return send_task(name, args=args, queue=queue_name, expires=expires)
 
         monkeypatch.setattr(worker.celery_app, "send_task", send_to_test_queue)
 

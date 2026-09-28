@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import re
-import sys
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Any
@@ -11,6 +10,7 @@ import orjson
 from pydantic import BaseModel, ConfigDict, Field
 
 from music_bot.models import DirectTrackUrl, Provider, Track
+from music_bot.processes import python_child
 from music_bot.provider_gate import ProviderGate, ProviderUnavailable
 from music_bot.providers import SoundcloudProvider, SpotifyProvider
 
@@ -161,9 +161,7 @@ class DirectResolver:
     @staticmethod
     async def _extract(direct: DirectTrackUrl) -> Track:
         process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "music_bot.direct_extract",
+            *python_child("music_bot.direct_extract"),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,

@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
@@ -20,14 +21,16 @@ from music_bot.db import (
     fail_download,
     finish_download,
     purge_terminal_downloads,
+    retry_dispatch,
 )
-from music_bot.download import Mp3Downloader
 from music_bot.logging_config import configure_logging
 from music_bot.models import Track
+from music_bot.processes import python_child
 from music_bot.queue import create_celery
 
 logger = logging.getLogger(__name__)
 _TEMP_NAME = re.compile(r"^music-bot-([0-9]+)-")
+_MEDIA_TIMEOUT_SECONDS = 450
 settings = WorkerSettings()
 configure_logging(settings.bot_token.get_secret_value() if settings.bot_token else "")
 
@@ -135,6 +138,21 @@ def _notify_failure(chat_id: int) -> None:
         logger.warning("download failure notification failed")
 
 
+def _prepare_mp3(track: Track, directory: Path) -> Path:
+    subprocess.run(
+        [*python_child("music_bot.media_job"), str(directory)],
+        input=orjson.dumps(track.model_dump(mode="json")),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=_MEDIA_TIMEOUT_SECONDS,
+    )
+    output = directory / "track.mp3"
+    if not output.is_file() or not 0 < output.stat().st_size <= 50 * 1024 * 1024:
+        raise RuntimeError("media output is missing")
+    return output
+
+
 def run_download(job_id: str) -> None:
     _cleanup_orphaned_downloads()
     parsed_id = uuid.UUID(job_id)
@@ -148,7 +166,7 @@ def run_download(job_id: str) -> None:
     try:
         track = Track.model_validate_json(orjson.dumps(job.track_data))
         with TemporaryDirectory(prefix=f"music-bot-{os.getpid()}-") as directory:
-            path = Mp3Downloader().download(track, Path(directory))
+            path = _prepare_mp3(track, Path(directory))
             file_id = _send_audio(job.chat_id, track, path)
     except RetryableDeliveryError as error:
         with sessions() as session:
@@ -193,12 +211,23 @@ def dispatch_downloads() -> None:
         ids = due_downloads(session)
     for job_id in ids:
         try:
-            celery_app.send_task("music_bot.download", args=[str(job_id)])
+            celery_app.send_task("music_bot.download", args=[str(job_id)], expires=125)
         except (OperationalError, OSError) as error:
             logger.error(
                 "download dispatch failed",
                 extra={"job_id": str(job_id), "error_type": type(error).__name__},
             )
+            try:
+                with sessions() as session:
+                    retry_dispatch(session, job_id)
+            except Exception as retry_error:
+                logger.error(
+                    "download dispatch recovery failed",
+                    extra={
+                        "job_id": str(job_id),
+                        "error_type": type(retry_error).__name__,
+                    },
+                )
 
 
 def purge_downloads() -> None:

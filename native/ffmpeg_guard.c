@@ -16,6 +16,8 @@ int main(int argc, char *argv[]) {
         target = "/usr/bin/ffmpeg";
     } else if (strcmp(name, "ffprobe") == 0) {
         target = "/usr/bin/ffprobe";
+    } else if (strcmp(name, "python-guard") == 0) {
+        target = "/app/.venv/bin/python";
     } else {
         return 64;
     }

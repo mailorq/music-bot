@@ -251,6 +251,20 @@ def due_downloads(session: Session, limit: int = 100) -> list[uuid.UUID]:
     return list(ids)
 
 
+def retry_dispatch(session: Session, job_id: uuid.UUID) -> None:
+    now = datetime.now(UTC)
+    with session.begin():
+        session.execute(
+            update(DownloadJob)
+            .where(
+                DownloadJob.id == job_id,
+                DownloadJob.status.in_(("pending", "processing")),
+                DownloadJob.next_dispatch_at > now,
+            )
+            .values(next_dispatch_at=now + timedelta(seconds=5))
+        )
+
+
 def purge_terminal_downloads(session: Session, limit: int = 1000) -> int:
     cutoff = datetime.now(UTC) - _TERMINAL_RETENTION
     removed = 0
