@@ -61,6 +61,8 @@ class SearchService:
         for batch, _ in batches:
             for track in batch:
                 unique[(track.provider, track.provider_id)] = track
+        if not unique and any(not ok for _, ok in batches):
+            raise SearchBusyError("a provider was unavailable during an empty search")
         return sorted(
             unique.values(),
             key=lambda track: fuzz.WRatio(query, f"{track.title} {track.artist}"),
@@ -71,18 +73,30 @@ class SearchService:
         self, provider: SearchProvider, query: str, limit: int, deadline: float
     ) -> tuple[list[Track], bool]:
         started = monotonic()
-        if self._admit is not None:
-            try:
-                if not await self._admit(provider.name):
-                    PROVIDER_REQUESTS.labels(provider.name.value, "limited").inc()
-                    return [], False
-            except Exception:
-                PROVIDER_REQUESTS.labels(provider.name.value, "admission_error").inc()
-                return [], False
         semaphore = self._slots[provider.name]
         try:
             await asyncio.wait_for(semaphore.acquire(), timeout=max(0.001, deadline - monotonic()))
         except TimeoutError:
+            PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
+            return [], False
+
+        if self._admit is not None:
+            try:
+                admitted = await self._admit(provider.name)
+            except asyncio.CancelledError:
+                semaphore.release()
+                raise
+            except Exception:
+                semaphore.release()
+                PROVIDER_REQUESTS.labels(provider.name.value, "admission_error").inc()
+                return [], False
+            if not admitted:
+                semaphore.release()
+                PROVIDER_REQUESTS.labels(provider.name.value, "limited").inc()
+                return [], False
+
+        if monotonic() >= deadline:
+            semaphore.release()
             PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
             return [], False
 

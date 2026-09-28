@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import time
 from collections.abc import Sequence
 from types import SimpleNamespace
@@ -286,3 +287,89 @@ async def test_all_failed_providers_raise_busy() -> None:
 
     with pytest.raises(SearchBusyError):
         await SearchService([FailedProvider()]).search("Wonderwall", 1)
+
+
+@pytest.mark.asyncio
+async def test_empty_partial_failure_is_not_reported_as_complete() -> None:
+    class EmptyProvider:
+        name = Provider.ITUNES
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            return []
+
+    class FailedProvider:
+        name = Provider.YOUTUBE_MUSIC
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            raise TimeoutError
+
+    with pytest.raises(SearchBusyError):
+        await SearchService([EmptyProvider(), FailedProvider()]).search("Wonderwall", 1)
+
+
+@pytest.mark.asyncio
+async def test_provider_quota_is_checked_after_slot_admission() -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    admissions = 0
+
+    class BlockedProvider:
+        name = Provider.ITUNES
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            entered.set()
+            release.wait(timeout=1)
+            return []
+
+    async def admit(provider: Provider) -> bool:
+        nonlocal admissions
+        admissions += 1
+        return True
+
+    service = SearchService(
+        [BlockedProvider()], timeout_seconds=0.05, provider_parallelism=1, admit=admit
+    )
+    first = asyncio.create_task(service.search("first", 1))
+    try:
+        assert await asyncio.to_thread(entered.wait, 1)
+        with pytest.raises(SearchBusyError):
+            await service.search("second", 1)
+        assert admissions == 1
+    finally:
+        release.set()
+        await service.aclose()
+        try:
+            await first
+        except SearchBusyError:
+            pass
+
+
+@pytest.mark.asyncio
+async def test_cancelled_provider_admission_releases_slot() -> None:
+    entered = asyncio.Event()
+    calls = 0
+
+    class EmptyProvider:
+        name = Provider.ITUNES
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            return []
+
+    async def admit(provider: Provider) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            await asyncio.Event().wait()
+        return True
+
+    service = SearchService(
+        [EmptyProvider()], timeout_seconds=0.2, provider_parallelism=1, admit=admit
+    )
+    first = asyncio.create_task(service.search("first", 1))
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert await service.search("second", 1) == []
+    assert calls == 2

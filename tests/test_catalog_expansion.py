@@ -184,7 +184,8 @@ async def test_youtube_fallback_starts_before_slow_provider_finishes() -> None:
 
     fallback = Fallback()
     service = SearchService([Primary(), Slow()], timeout_seconds=0.1, youtube_fallback=fallback)
-    assert await service.search("live", 2) == []
+    with pytest.raises(SearchBusyError):
+        await service.search("live", 2)
     assert fallback.called
     await service.aclose()
 
