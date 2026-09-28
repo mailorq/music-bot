@@ -131,4 +131,3 @@ def test_exhausted_claim_notifies_without_media_work(monkeypatch: pytest.MonkeyP
     claim.assert_called_once()
     notify.assert_called_once_with(42)
     download.assert_not_called()
-

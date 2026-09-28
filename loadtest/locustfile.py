@@ -153,7 +153,14 @@ class BotUser(HttpUser):
             ) as response:
                 if response.status_code == 200:
                     body = str(response.json()["text"])
-                    if any(word in body for word in ("задание", "очередь", "источник", "лимит")):
+                    if body == "задание принято. mp3 придет после обработки":
+                        response.request_meta["name"] = "stub/direct-admitted"
+                        response.success()
+                    elif body in ("задание уже принято", "задание уже обрабатывается"):
+                        response.request_meta["name"] = "stub/direct-duplicate"
+                        response.success()
+                    elif body == "очередь загрузки занята. попробуй позже":
+                        response.request_meta["name"] = "stub/direct-backpressure"
                         response.success()
                     else:
                         response.failure(f"unexpected direct reply: {body}")
