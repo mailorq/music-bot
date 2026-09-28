@@ -7,8 +7,9 @@ import pytest
 
 from music_bot.bandcamp_search import search as bandcamp_search
 from music_bot.models import Provider, Track
-from music_bot.providers import BandcampAdapter, YoutubeSearchProvider, iTunesSearchAdapter
+from music_bot.providers import BandcampAdapter, iTunesSearchAdapter
 from music_bot.search import SearchBusyError, SearchService
+from music_bot.youtube_search import search as youtube_search
 
 
 class FakeResponse:
@@ -103,7 +104,11 @@ def test_bandcamp_uses_public_track_pages_and_validates_duration(
 
         def extract_info(self, url: str, download: bool) -> dict[str, object]:
             assert not download
-            return {"duration": 1201 if url.endswith("too-long") else 30}
+            return {
+                "duration": 1201 if url.endswith("too-long") else 30,
+                "extractor_key": "Bandcamp",
+                "webpage_url": url,
+            }
 
     monkeypatch.setattr("music_bot.bandcamp_search.httpx.Client", Client)
     monkeypatch.setattr("music_bot.bandcamp_search.YoutubeDL", FakeYdl)
@@ -206,23 +211,23 @@ def test_youtube_fallback_parses_bounded_results(monkeypatch: pytest.MonkeyPatch
             return {
                 "entries": [
                     {
-                        "id": "sample",
+                        "id": "abcdefghijk",
                         "title": "Live",
                         "uploader": "Artist",
                         "duration": 1200,
-                        "webpage_url": "https://www.youtube.com/watch?v=sample",
+                        "webpage_url": "https://www.youtube.com/watch?v=abcdefghijk",
                     },
                     {
-                        "id": "short",
+                        "id": "shortshort1",
                         "title": "Short",
                         "uploader": "Artist",
                         "duration": 29,
-                        "webpage_url": "https://www.youtube.com/watch?v=short",
+                        "webpage_url": "https://www.youtube.com/watch?v=shortshort1",
                     },
                 ]
             }
 
-    monkeypatch.setattr("music_bot.providers.YoutubeDL", FakeYdl)
-    tracks = YoutubeSearchProvider().search("live", 2)
+    monkeypatch.setattr("music_bot.youtube_search.YoutubeDL", FakeYdl)
+    tracks = youtube_search("live", 2)
     assert len(tracks) == 1
     assert tracks[0].provider is Provider.YOUTUBE

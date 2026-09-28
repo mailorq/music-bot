@@ -4,7 +4,6 @@ import sys
 from contextlib import closing
 from functools import partial
 from itertools import islice
-from math import isfinite
 from typing import Any, Protocol
 
 import httpx
@@ -16,7 +15,6 @@ from soundcloud import SoundCloud
 from soundcloud.resource.track import Track as SoundcloudTrack
 from spotipy.cache_handler import MemoryCacheHandler
 from spotipy.oauth2 import SpotifyClientCredentials
-from yt_dlp import YoutubeDL
 from ytmusicapi import YTMusic
 
 from music_bot.models import DirectTrackUrl, Provider, Track
@@ -320,39 +318,12 @@ class YoutubeSearchProvider:
     name = Provider.YOUTUBE
 
     def search(self, query: str, limit: int) -> list[Track]:
-        options = {"quiet": True, "no_warnings": True, "socket_timeout": 3, "retries": 0}
-        with YoutubeDL(options) as ydl:
-            payload = ydl.extract_info(f"ytsearch{min(limit, 5)}:{query}", download=False)
-        if not isinstance(payload, dict) or not isinstance(payload.get("entries"), list):
-            return []
-        tracks: list[Track] = []
-        for item in payload["entries"]:
-            if not isinstance(item, dict):
-                continue
-            duration = item.get("duration")
-            url = item.get("webpage_url")
-            identifier = item.get("id")
-            if (
-                isinstance(duration, bool)
-                or not isinstance(duration, (int, float))
-                or not isfinite(duration)
-                or not 30 <= duration <= 1200
-                or not isinstance(url, str)
-                or not isinstance(identifier, str)
-            ):
-                continue
-            try:
-                tracks.append(
-                    Track(
-                        provider=self.name,
-                        provider_id=identifier,
-                        title=item["title"],
-                        artist=item["uploader"],
-                        url=url,
-                        artwork_url=item.get("thumbnail"),
-                        duration_seconds=int(duration),
-                    )
-                )
-            except KeyError, ValidationError:
-                continue
-        return tracks
+        completed = subprocess.run(
+            [sys.executable, "-m", "music_bot.youtube_search"],
+            input=orjson.dumps({"query": query, "limit": min(limit, 5)}),
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=4,
+        )
+        return TypeAdapter(list[Track]).validate_json(completed.stdout)

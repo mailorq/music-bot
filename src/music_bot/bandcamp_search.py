@@ -1,7 +1,6 @@
 import math
 import sys
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 import orjson
@@ -10,6 +9,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
 from music_bot.models import Provider, SearchQuery, Track
+from music_bot.url_parser import InvalidTrackUrl, parse_direct_track_url
 
 
 class _Request(BaseModel):
@@ -52,22 +52,21 @@ def search(query: str, limit: int) -> list[Track]:
     for item in payload.auto.results[:limit]:
         try:
             parsed = _Item.model_validate(item)
-            url = urlparse(parsed.item_url_path)
-            if (
-                parsed.type != "t"
-                or url.scheme != "https"
-                or url.hostname is None
-                or not url.hostname.endswith(".bandcamp.com")
-                or not url.path.startswith("/track/")
-                or url.port is not None
-                or url.username is not None
-                or url.password is not None
-            ):
+            if parsed.type != "t":
+                continue
+            direct = parse_direct_track_url(parsed.item_url_path)
+            if direct.provider is not Provider.BANDCAMP:
                 continue
             options = {"quiet": True, "no_warnings": True, "socket_timeout": 2, "retries": 0}
             with YoutubeDL(options) as ydl:
-                info = ydl.extract_info(parsed.item_url_path, download=False)
-            if not isinstance(info, dict):
+                info = ydl.extract_info(direct.clean_url, download=False)
+            if not isinstance(info, dict) or info.get("extractor_key") != "Bandcamp":
+                continue
+            source_url = info.get("webpage_url")
+            if not isinstance(source_url, str):
+                continue
+            source = parse_direct_track_url(source_url)
+            if source != direct:
                 continue
             duration = info.get("duration")
             if (
@@ -83,12 +82,12 @@ def search(query: str, limit: int) -> list[Track]:
                     provider_id=str(parsed.id),
                     title=parsed.name,
                     artist=parsed.band_name,
-                    url=parsed.item_url_path,
+                    url=direct.clean_url,
                     artwork_url=parsed.img,
                     duration_seconds=int(duration),
                 )
             )
-        except ValidationError, YtDlpDownloadError, OSError, ValueError:
+        except InvalidTrackUrl, ValidationError, YtDlpDownloadError, OSError, ValueError:
             continue
     return tracks
 
