@@ -56,6 +56,8 @@ class ProviderGate:
 
     def succeeded(self, provider: Provider) -> None:
         host = _HOSTS[provider]
+        if monotonic() < self._open_until[host]:
+            return
         self._failures[host] = 0
         self._open_until[host] = 0.0
         PROVIDER_CIRCUIT.labels(host).set(0)

@@ -28,6 +28,7 @@ async def test_provider_circuit_isolated_by_host_and_recovers(
     gate = ProviderGate(failure_threshold=2, cooldown_seconds=30)
     gate.failed(Provider.YOUTUBE_MUSIC)
     gate.failed(Provider.YOUTUBE)
+    gate.succeeded(Provider.YOUTUBE_MUSIC)
     with pytest.raises(ProviderUnavailable, match="circuit"):
         await gate.acquire(Provider.YOUTUBE, timeout=0.01)
     host = await gate.acquire(Provider.SOUNDCLOUD, timeout=0.01)
