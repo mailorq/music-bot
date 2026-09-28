@@ -3,7 +3,7 @@ import pytest
 
 from music_bot.direct import DirectMetadataBusy, DirectMetadataInvalid
 from music_bot.models import Provider
-from music_bot.url_resolver import SpotifyShortResolver
+from music_bot.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
 
 _SHORT_URL = "https://spotify.link/AbC123"
 _TRACK_ID = "11dFghVXANMlKmJXsNCbNl"
@@ -101,3 +101,54 @@ async def test_spotify_short_link_network_timeout_is_bounded(
     _client(monkeypatch, httpx.MockTransport(timeout))
     with pytest.raises(DirectMetadataBusy):
         await SpotifyShortResolver().resolve(_SHORT_URL)
+
+
+@pytest.mark.asyncio
+async def test_soundcloud_short_link_accepts_one_canonical_track_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        assert request.method == "HEAD"
+        return httpx.Response(
+            302,
+            headers={"Location": "https://soundcloud.com/artist/example-track?utm=share"},
+        )
+
+    _client(monkeypatch, httpx.MockTransport(respond))
+    direct = await SoundcloudShortResolver().resolve("https://on.soundcloud.com/AbC123")
+    assert direct.provider is Provider.SOUNDCLOUD
+    assert direct.clean_url == "https://soundcloud.com/artist/example-track"
+    assert calls == ["https://on.soundcloud.com/AbC123"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://169.254.169.254/latest/meta-data",
+        "https://127.0.0.1/test",
+        "https://soundcloud.com.evil.com/artist/track",
+        "https://soundcloud.com:443/artist/track",
+        "https://soundcloud.com/artist/sets/album",
+        "https://soundcloud.com/artist",
+        "/artist/track",
+        "https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl",
+    ],
+)
+async def test_soundcloud_short_link_rejects_unsafe_redirect_without_following(
+    monkeypatch: pytest.MonkeyPatch, location: str
+) -> None:
+    calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(302, headers={"Location": location})
+
+    _client(monkeypatch, httpx.MockTransport(respond))
+    with pytest.raises(DirectMetadataInvalid):
+        await SoundcloudShortResolver().resolve("https://on.soundcloud.com/AbC123")
+    assert calls == 1

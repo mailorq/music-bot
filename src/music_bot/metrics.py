@@ -1,4 +1,4 @@
-from prometheus_client import Counter, Histogram, start_http_server
+from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 SEARCH_REQUESTS = Counter(
     "music_search_requests_total", "search requests handled by the bot", ["outcome"]
@@ -18,6 +18,8 @@ PROVIDER_LATENCY = Histogram(
     ["provider"],
     buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8),
 )
+PROVIDER_ACTIVE = Gauge("music_provider_active", "active upstream calls", ["host"])
+PROVIDER_CIRCUIT = Gauge("music_provider_circuit_open", "upstream circuit state", ["host"])
 CALLBACK_REQUESTS = Counter(
     "music_callback_requests_total", "result callback requests", ["outcome"]
 )

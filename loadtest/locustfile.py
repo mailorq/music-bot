@@ -137,6 +137,7 @@ class BotUser(HttpUser):
             "https://spotify.link/AbC123?si=tracker",
             "https://music.apple.com/us/song/example/987654",
             "https://soundcloud.com/artist/example-track",
+            "https://on.soundcloud.com/AbC123?utm=share",
             "https://artist.bandcamp.com/track/example-track",
         )
         payload = _message_update(user_id, urls[user_id % len(urls)])

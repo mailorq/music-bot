@@ -12,7 +12,7 @@ from music_bot.metrics import start_metrics
 from music_bot.models import DirectTrackUrl, Provider, Track
 from music_bot.search import SearchService
 from music_bot.url_parser import parse_direct_track_url
-from music_bot.url_resolver import SpotifyShortResolver
+from music_bot.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
 
 
 class SyntheticProvider:
@@ -73,6 +73,13 @@ class SyntheticShortResolver:
         return parse_direct_track_url("https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl")
 
 
+class SyntheticSoundcloudShortResolver:
+    async def resolve(self, short_url: str) -> DirectTrackUrl:
+        if short_url != "https://on.soundcloud.com/AbC123":
+            raise ValueError("unexpected short link")
+        return parse_direct_track_url("https://soundcloud.com/artist/example-track")
+
+
 def run() -> None:
     settings = Settings()
     configure_logging(settings.bot_token.get_secret_value())
@@ -91,6 +98,7 @@ def run() -> None:
     )
     app.direct = cast(DirectResolver, SyntheticDirectResolver())
     app.short_links = cast(SpotifyShortResolver, SyntheticShortResolver())
+    app.soundcloud_short_links = cast(SoundcloudShortResolver, SyntheticSoundcloudShortResolver())
     app.run_webhook()
 
 

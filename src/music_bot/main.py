@@ -41,6 +41,7 @@ from music_bot.metrics import (
     start_metrics,
 )
 from music_bot.models import Provider, SearchQuery, Track
+from music_bot.provider_gate import ProviderGate
 from music_bot.providers import (
     BandcampAdapter,
     SearchProvider,
@@ -57,9 +58,10 @@ from music_bot.url_parser import (
     UnsupportedTrackResource,
     looks_like_url,
     parse_direct_track_url,
+    parse_soundcloud_short_url,
     parse_spotify_short_url,
 )
-from music_bot.url_resolver import SpotifyShortResolver
+from music_bot.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
 from music_bot.views import search_results_view, track_detail_view
 
 logger = logging.getLogger(__name__)
@@ -103,31 +105,38 @@ class MusicBot:
         self.limiter = RateLimiter(self.redis)
         self.sessions, self.engine = create_async_sessions(settings.database_url)
         self._enqueue_slots = asyncio.Semaphore(8)
+        self.provider_gate = ProviderGate()
 
         providers: list[SearchProvider] = [
             YoutubeMusicProvider(),
             iTunesSearchAdapter(),
             BandcampAdapter(),
         ]
+        direct_soundcloud: SoundcloudProvider | None = None
+        direct_spotify: SpotifyProvider | None = None
         if settings.soundcloud_client_id is not None:
-            providers.append(SoundcloudProvider(settings.soundcloud_client_id.get_secret_value()))
+            soundcloud_id = settings.soundcloud_client_id.get_secret_value()
+            providers.append(SoundcloudProvider(soundcloud_id))
+            direct_soundcloud = SoundcloudProvider(soundcloud_id)
         if settings.spotify_client_id is not None and settings.spotify_client_secret is not None:
-            providers.append(
-                SpotifyProvider(
-                    settings.spotify_client_id.get_secret_value(),
-                    settings.spotify_client_secret.get_secret_value(),
-                )
-            )
+            spotify_id = settings.spotify_client_id.get_secret_value()
+            spotify_secret = settings.spotify_client_secret.get_secret_value()
+            providers.append(SpotifyProvider(spotify_id, spotify_secret))
+            direct_spotify = SpotifyProvider(spotify_id, spotify_secret)
         self.direct = DirectResolver(
-            next((item for item in providers if isinstance(item, SpotifyProvider)), None),
-            next((item for item in providers if isinstance(item, SoundcloudProvider)), None),
+            direct_spotify,
+            direct_soundcloud,
+            gate=self.provider_gate,
+            admit=self._admit_provider,
         )
-        self.short_links = SpotifyShortResolver()
+        self.short_links = SpotifyShortResolver(gate=self.provider_gate)
+        self.soundcloud_short_links = SoundcloudShortResolver(gate=self.provider_gate)
         self.search = SearchService(
             providers,
             timeout_seconds=settings.search_timeout_seconds,
             youtube_fallback=YoutubeSearchProvider(),
             admit=self._admit_provider,
+            gate=self.provider_gate,
         )
 
         self.dispatcher.message.register(self.start, CommandStart())
@@ -219,12 +228,16 @@ class MusicBot:
             return
         try:
             short_url = parse_spotify_short_url(message.text)
-            direct = None if short_url is not None else parse_direct_track_url(message.text)
+            soundcloud_short_url = (
+                None if short_url is not None else parse_soundcloud_short_url(message.text)
+            )
+            direct = (
+                None
+                if short_url is not None or soundcloud_short_url is not None
+                else parse_direct_track_url(message.text)
+            )
         except UnsupportedTrackResource:
             DIRECT_REQUESTS.labels("unsupported_resource").inc()
-            await message.answer(
-                "пришли ссылку на один трек. альбомы и плейлисты не поддерживаются"
-            )
             return
         except InvalidTrackUrl:
             DIRECT_REQUESTS.labels("rejected").inc()
@@ -240,11 +253,9 @@ class MusicBot:
                 return
             if short_url is not None:
                 direct = await self.short_links.resolve(short_url)
+            elif soundcloud_short_url is not None:
+                direct = await self.soundcloud_short_links.resolve(soundcloud_short_url)
             assert direct is not None
-            if direct.provider is Provider.ITUNES and not await self.limiter.allow_itunes_search():
-                DIRECT_REQUESTS.labels("provider_limited").inc()
-                await message.answer("источник временно занят. попробуй позже")
-                return
             track = await self.direct.resolve(direct)
         except DirectMetadataInvalid, ValidationError:
             DIRECT_REQUESTS.labels("invalid_metadata").inc()

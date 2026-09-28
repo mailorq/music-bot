@@ -6,6 +6,7 @@ from music_bot.url_parser import (
     UnsupportedTrackResource,
     looks_like_url,
     parse_direct_track_url,
+    parse_soundcloud_short_url,
     parse_spotify_short_url,
 )
 
@@ -152,3 +153,27 @@ def test_spotify_short_url_rejects_untrusted_forms(url: str) -> None:
 
 def test_spoofed_spotify_short_host_is_not_classified_as_trusted() -> None:
     assert parse_spotify_short_url("https://spotify.link.evil.com/AbC12") is None
+
+
+def test_soundcloud_short_url_is_canonicalized_without_network() -> None:
+    assert (
+        parse_soundcloud_short_url("https://on.soundcloud.com/AbC_12-?utm=share")
+        == "https://on.soundcloud.com/AbC_12-"
+    )
+    assert parse_soundcloud_short_url("https://on.soundcloud.com.evil.com/AbC12") is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://on.soundcloud.com/AbC12",
+        "https://on.soundcloud.com:443/AbC12",
+        "https://user@on.soundcloud.com/AbC12",
+        "https://on.soundcloud.com/%2e%2e/AbC12",
+        "https://on.soundcloud.com/AbC12#fragment",
+        "https://on.soundcloud.com/AbC12\nhttps://evil.com",
+    ],
+)
+def test_soundcloud_short_url_rejects_untrusted_forms(url: str) -> None:
+    with pytest.raises(InvalidTrackUrl):
+        parse_soundcloud_short_url(url)

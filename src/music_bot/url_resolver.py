@@ -8,8 +8,15 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from music_bot.direct import DirectMetadataBusy, DirectMetadataInvalid
-from music_bot.models import DirectTrackUrl
-from music_bot.url_parser import parse_direct_track_url
+from music_bot.models import DirectTrackUrl, Provider
+from music_bot.provider_gate import ProviderGate, ProviderUnavailable
+from music_bot.url_parser import (
+    InvalidTrackUrl,
+    UnsupportedTrackResource,
+    parse_direct_track_url,
+    parse_soundcloud_short_url,
+    parse_spotify_short_url,
+)
 
 _EMBED_TRACK = re.compile(r"/embed/track/([A-Za-z0-9]{22})\Z")
 _MAX_BODY_BYTES = 16 * 1024
@@ -57,14 +64,28 @@ def _canonical_spotify_track(html: str) -> DirectTrackUrl:
 
 
 class SpotifyShortResolver:
-    def __init__(self, parallelism: int = 4) -> None:
+    def __init__(self, parallelism: int = 4, gate: ProviderGate | None = None) -> None:
         self._slots = asyncio.Semaphore(parallelism)
+        self._gate = gate or ProviderGate(parallelism=parallelism)
 
     async def resolve(self, short_url: str) -> DirectTrackUrl:
+        try:
+            if parse_spotify_short_url(short_url) != short_url:
+                raise DirectMetadataInvalid("spotify short link is not canonical")
+        except InvalidTrackUrl as error:
+            raise DirectMetadataInvalid("spotify short link is invalid") from error
         try:
             await asyncio.wait_for(self._slots.acquire(), timeout=0.05)
         except TimeoutError as error:
             raise DirectMetadataBusy("spotify short link resolver is busy") from error
+        try:
+            host = await self._gate.acquire(Provider.SPOTIFY, timeout=0.05)
+        except ProviderUnavailable as error:
+            self._slots.release()
+            raise DirectMetadataBusy("spotify is busy") from error
+        except BaseException:
+            self._slots.release()
+            raise
         try:
             try:
                 async with asyncio.timeout(2):
@@ -91,6 +112,69 @@ class SpotifyShortResolver:
                 payload = _SpotifyOembed.model_validate_json(body)
             except ValidationError as error:
                 raise DirectMetadataInvalid("invalid spotify oembed response") from error
-            return _canonical_spotify_track(payload.html)
+            direct = _canonical_spotify_track(payload.html)
+            self._gate.succeeded(Provider.SPOTIFY)
+            return direct
+        except DirectMetadataBusy:
+            self._gate.failed(Provider.SPOTIFY)
+            raise
         finally:
+            self._gate.release(host)
+            self._slots.release()
+
+
+class SoundcloudShortResolver:
+    def __init__(self, parallelism: int = 4, gate: ProviderGate | None = None) -> None:
+        self._slots = asyncio.Semaphore(parallelism)
+        self._gate = gate or ProviderGate(parallelism=parallelism)
+
+    async def resolve(self, short_url: str) -> DirectTrackUrl:
+        try:
+            if parse_soundcloud_short_url(short_url) != short_url:
+                raise DirectMetadataInvalid("soundcloud short link is not canonical")
+        except InvalidTrackUrl as error:
+            raise DirectMetadataInvalid("soundcloud short link is invalid") from error
+        try:
+            await asyncio.wait_for(self._slots.acquire(), timeout=0.05)
+        except TimeoutError as error:
+            raise DirectMetadataBusy("soundcloud short link resolver is busy") from error
+        try:
+            host = await self._gate.acquire(Provider.SOUNDCLOUD, timeout=0.05)
+        except ProviderUnavailable as error:
+            self._slots.release()
+            raise DirectMetadataBusy("soundcloud is busy") from error
+        except BaseException:
+            self._slots.release()
+            raise
+        try:
+            try:
+                async with asyncio.timeout(2):
+                    async with httpx.AsyncClient(
+                        timeout=2, follow_redirects=False, trust_env=False
+                    ) as client:
+                        async with client.stream("HEAD", short_url) as response:
+                            if response.status_code == 404:
+                                raise DirectMetadataInvalid("soundcloud short link was not found")
+                            if response.status_code not in {301, 302, 303, 307, 308}:
+                                raise DirectMetadataBusy("soundcloud short link did not redirect")
+                            location = response.headers.get("location")
+            except (httpx.HTTPError, TimeoutError) as error:
+                raise DirectMetadataBusy("soundcloud short link request failed") from error
+            if location is None:
+                raise DirectMetadataInvalid("soundcloud short link has no destination")
+            try:
+                direct = parse_direct_track_url(location)
+            except (InvalidTrackUrl, UnsupportedTrackResource) as error:
+                raise DirectMetadataInvalid(
+                    "soundcloud short link is not a public track"
+                ) from error
+            if direct.provider is not Provider.SOUNDCLOUD:
+                raise DirectMetadataInvalid("soundcloud short link changed provider")
+            self._gate.succeeded(Provider.SOUNDCLOUD)
+            return direct
+        except DirectMetadataBusy:
+            self._gate.failed(Provider.SOUNDCLOUD)
+            raise
+        finally:
+            self._gate.release(host)
             self._slots.release()

@@ -5,7 +5,7 @@ from music_bot.models import DirectTrackUrl, Provider
 
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 _SPOTIFY_TRACK = re.compile(r"/track/([A-Za-z0-9]{22})/?\Z")
-_SPOTIFY_SHORT = re.compile(r"/([A-Za-z0-9_-]{1,64})/?\Z")
+_SHORT_PATH = re.compile(r"/([A-Za-z0-9_-]{1,64})/?\Z")
 _APPLE_SONG = re.compile(r"/([a-z]{2})/song/([A-Za-z0-9-]+)/([1-9][0-9]{0,19})/?\Z")
 _APPLE_ALBUM = re.compile(r"/([a-z]{2})/album/([A-Za-z0-9-]+)/([1-9][0-9]{0,19})/?\Z")
 _SOUNDCLOUD_TRACK = re.compile(r"/([A-Za-z0-9_-]{1,60})/([A-Za-z0-9_-]{1,60})/?\Z")
@@ -36,7 +36,7 @@ def _query_pairs(query: str) -> list[tuple[str, str]]:
         raise InvalidTrackUrl("invalid query") from error
 
 
-def parse_spotify_short_url(value: str) -> str | None:
+def _parse_short_url(value: str, expected_host: str) -> str | None:
     if not 1 <= len(value) <= 2048 or any(not 33 <= ord(character) <= 126 for character in value):
         raise InvalidTrackUrl("invalid url characters")
     try:
@@ -45,7 +45,7 @@ def parse_spotify_short_url(value: str) -> str | None:
         port = parsed.port
     except ValueError as error:
         raise InvalidTrackUrl("invalid url syntax") from error
-    if host != "spotify.link":
+    if host != expected_host:
         return None
     if (
         parsed.scheme != "https"
@@ -60,10 +60,18 @@ def parse_spotify_short_url(value: str) -> str | None:
     ):
         raise InvalidTrackUrl("untrusted url")
     _query_pairs(parsed.query)
-    matched = _SPOTIFY_SHORT.fullmatch(parsed.path)
+    matched = _SHORT_PATH.fullmatch(parsed.path)
     if matched is None:
-        raise InvalidTrackUrl("invalid spotify short path")
-    return f"https://spotify.link/{matched.group(1)}"
+        raise InvalidTrackUrl("invalid short link path")
+    return f"https://{expected_host}/{matched.group(1)}"
+
+
+def parse_spotify_short_url(value: str) -> str | None:
+    return _parse_short_url(value, "spotify.link")
+
+
+def parse_soundcloud_short_url(value: str) -> str | None:
+    return _parse_short_url(value, "on.soundcloud.com")
 
 
 def parse_direct_track_url(value: str) -> DirectTrackUrl:

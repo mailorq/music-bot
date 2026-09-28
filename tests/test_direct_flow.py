@@ -55,7 +55,7 @@ async def test_trusted_album_is_rejected_at_boundary() -> None:
     app.limiter = Limiter()
     message = FakeMessage("https://open.spotify.com/album/11dFghVXANMlKmJXsNCbNl")
     await app.on_message(message)
-    assert "альбомы" in message.replies[0]
+    assert message.replies == []
 
 
 @pytest.mark.asyncio
@@ -150,3 +150,40 @@ async def test_spotify_short_link_resolves_before_metadata_and_job(
     assert short_calls == ["https://spotify.link/AbC123"]
     assert len(jobs) == 1
     assert jobs[0].provider is Provider.SPOTIFY
+
+
+@pytest.mark.asyncio
+async def test_soundcloud_short_link_resolves_before_metadata_and_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = main.MusicBot.__new__(main.MusicBot)
+    app.limiter = Limiter()
+    jobs: list[Track] = []
+
+    class ShortResolver:
+        async def resolve(self, url: str) -> DirectTrackUrl:
+            assert url == "https://on.soundcloud.com/AbC123"
+            return parse_direct_track_url("https://soundcloud.com/artist/example-track")
+
+    class TrackResolver:
+        async def resolve(self, direct: DirectTrackUrl) -> Track:
+            return Track(
+                provider=direct.provider,
+                provider_id=direct.track_id,
+                title="Example Song",
+                artist="Example Artist",
+                url=direct.clean_url,
+                duration_seconds=180,
+                direct=True,
+            )
+
+    async def schedule(*args: object, **kwargs: Any) -> None:
+        assert isinstance(args[5], Track)
+        jobs.append(args[5])
+
+    app.soundcloud_short_links = ShortResolver()
+    app.direct = TrackResolver()
+    monkeypatch.setattr(main.MusicBot, "_schedule_download", schedule)
+    await app.on_message(FakeMessage("https://on.soundcloud.com/AbC123?utm=share"))
+    assert len(jobs) == 1
+    assert jobs[0].provider is Provider.SOUNDCLOUD

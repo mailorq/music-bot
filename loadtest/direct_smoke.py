@@ -72,8 +72,7 @@ def main() -> None:
     ):
         user_id = first + index
         assert webhook(user_id, url) == 200
-        answer = reply(user_id)
-        assert answer is not None and "альбомы" in answer
+        assert reply(user_id) is None
 
     accepted = (
         "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123",
@@ -83,6 +82,7 @@ def main() -> None:
         "https://spotify.link/AbC123?si=tracker",
         "https://music.apple.com/us/song/example/987654",
         "https://soundcloud.com/artist/example-track",
+        "https://on.soundcloud.com/AbC123?utm=share",
         "https://artist.bandcamp.com/track/example-track",
     )
     for index, url in enumerate(accepted, start=8):
@@ -93,7 +93,7 @@ def main() -> None:
             assert webhook(user_id, url) == 200
             assert reply(user_id) == "задание уже принято"
 
-    print("direct webhook smoke passed for six providers and eight url forms")
+    print("direct webhook smoke passed for six providers and nine url forms")
 
 
 if __name__ == "__main__":

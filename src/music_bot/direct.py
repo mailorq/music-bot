@@ -2,6 +2,8 @@ import asyncio
 import logging
 import re
 import sys
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from typing import Any
 
 import httpx
@@ -9,6 +11,7 @@ import orjson
 from pydantic import BaseModel, ConfigDict, Field
 
 from music_bot.models import DirectTrackUrl, Provider, Track
+from music_bot.provider_gate import ProviderGate, ProviderUnavailable
 from music_bot.providers import SoundcloudProvider, SpotifyProvider
 
 logger = logging.getLogger(__name__)
@@ -46,10 +49,14 @@ class DirectResolver:
         spotify: SpotifyProvider | None,
         soundcloud: SoundcloudProvider | None,
         parallelism: int = 8,
+        gate: ProviderGate | None = None,
+        admit: Callable[[Provider], Awaitable[bool]] | None = None,
     ) -> None:
         self._spotify = spotify
         self._soundcloud = soundcloud
         self._slots = asyncio.Semaphore(parallelism)
+        self._gate = gate or ProviderGate()
+        self._admit = admit
         self._running: set[asyncio.Task[Track]] = set()
 
     async def resolve(self, direct: DirectTrackUrl) -> Track:
@@ -57,20 +64,48 @@ class DirectResolver:
             await asyncio.wait_for(self._slots.acquire(), timeout=0.05)
         except TimeoutError as error:
             raise DirectMetadataBusy from error
+        try:
+            host = await self._gate.acquire(direct.provider, timeout=0.05)
+        except ProviderUnavailable as error:
+            self._slots.release()
+            raise DirectMetadataBusy("provider is busy") from error
+        except BaseException:
+            self._slots.release()
+            raise
+        try:
+            if self._admit is not None and not await asyncio.wait_for(
+                self._admit(direct.provider), timeout=1.1
+            ):
+                raise DirectMetadataBusy("provider quota is exhausted")
+        except BaseException:
+            self._gate.release(host)
+            self._slots.release()
+            raise
+
         task = asyncio.create_task(self._resolve(direct))
         self._running.add(task)
 
         def release(done: asyncio.Task[Track]) -> None:
             self._running.discard(done)
+            self._gate.release(host)
             self._slots.release()
             if not done.cancelled():
                 done.exception()
 
         task.add_done_callback(release)
         try:
-            return await asyncio.wait_for(asyncio.shield(task), timeout=9)
+            track = await asyncio.wait_for(asyncio.shield(task), timeout=9)
+            self._gate.succeeded(direct.provider)
+            return track
         except TimeoutError as error:
+            self._gate.failed(direct.provider)
             raise DirectMetadataBusy from error
+        except DirectMetadataInvalid:
+            self._gate.succeeded(direct.provider)
+            raise
+        except Exception:
+            self._gate.failed(direct.provider)
+            raise
 
     async def _resolve(self, direct: DirectTrackUrl) -> Track:
         if direct.provider is Provider.SPOTIFY:
@@ -139,8 +174,9 @@ class DirectResolver:
             )
         finally:
             if process.returncode is None:
-                process.kill()
-                await process.wait()
+                with suppress(ProcessLookupError):
+                    process.kill()
+            await process.wait()
         if process.returncode != 0 or len(output) > 64 * 1024:
             raise DirectMetadataInvalid("track metadata extraction failed")
         track = Track.model_validate_json(output)
@@ -158,3 +194,6 @@ class DirectResolver:
             await asyncio.wait(self._running, timeout=9)
         if self._running:
             logger.warning("direct metadata calls still running at shutdown")
+            return
+        if self._spotify is not None:
+            await asyncio.to_thread(self._spotify.close)

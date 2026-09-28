@@ -7,6 +7,7 @@ from rapidfuzz import fuzz
 
 from music_bot.metrics import PROVIDER_LATENCY, PROVIDER_REQUESTS
 from music_bot.models import Provider, Track
+from music_bot.provider_gate import ProviderGate, ProviderUnavailable
 from music_bot.providers import SearchProvider
 
 logger = logging.getLogger(__name__)
@@ -24,16 +25,14 @@ class SearchService:
         provider_parallelism: int = 4,
         youtube_fallback: SearchProvider | None = None,
         admit: Callable[[Provider], Awaitable[bool]] | None = None,
+        gate: ProviderGate | None = None,
     ) -> None:
         self._providers = providers
         self._timeout_seconds = timeout_seconds
         self._youtube_fallback = youtube_fallback
         self._admit = admit
         self._running: set[asyncio.Task[list[Track]]] = set()
-        self._slots = {
-            provider.name: asyncio.Semaphore(provider_parallelism)
-            for provider in [*providers, *([youtube_fallback] if youtube_fallback else [])]
-        }
+        self._gate = gate or ProviderGate(parallelism=provider_parallelism)
 
     async def search(self, query: str, limit: int) -> list[Track]:
         deadline = monotonic() + self._timeout_seconds
@@ -73,39 +72,40 @@ class SearchService:
         self, provider: SearchProvider, query: str, limit: int, deadline: float
     ) -> tuple[list[Track], bool]:
         started = monotonic()
-        semaphore = self._slots[provider.name]
         try:
-            await asyncio.wait_for(semaphore.acquire(), timeout=max(0.001, deadline - monotonic()))
-        except TimeoutError:
+            host = await self._gate.acquire(
+                provider.name, timeout=max(0.001, deadline - monotonic())
+            )
+        except ProviderUnavailable:
             PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
             return [], False
 
         if self._admit is not None:
             remaining = deadline - monotonic()
             if remaining <= 0:
-                semaphore.release()
+                self._gate.release(host)
                 PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
                 return [], False
             try:
                 admitted = await asyncio.wait_for(self._admit(provider.name), timeout=remaining)
             except asyncio.CancelledError:
-                semaphore.release()
+                self._gate.release(host)
                 raise
             except TimeoutError:
-                semaphore.release()
+                self._gate.release(host)
                 PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
                 return [], False
             except Exception:
-                semaphore.release()
+                self._gate.release(host)
                 PROVIDER_REQUESTS.labels(provider.name.value, "admission_error").inc()
                 return [], False
             if not admitted:
-                semaphore.release()
+                self._gate.release(host)
                 PROVIDER_REQUESTS.labels(provider.name.value, "limited").inc()
                 return [], False
 
         if monotonic() >= deadline:
-            semaphore.release()
+            self._gate.release(host)
             PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
             return [], False
 
@@ -114,7 +114,7 @@ class SearchService:
 
         def release_slot(done: asyncio.Task[list[Track]]) -> None:
             self._running.discard(done)
-            semaphore.release()
+            self._gate.release(host)
             if not done.cancelled():
                 done.exception()
 
@@ -123,12 +123,15 @@ class SearchService:
             tracks = await asyncio.wait_for(
                 asyncio.shield(task), timeout=max(0.001, deadline - monotonic())
             )
+            self._gate.succeeded(provider.name)
             PROVIDER_REQUESTS.labels(provider.name.value, "ok").inc()
             return tracks, True
         except TimeoutError:
+            self._gate.failed(provider.name)
             PROVIDER_REQUESTS.labels(provider.name.value, "timeout").inc()
             logger.warning("provider timed out", extra={"provider": provider.name})
         except Exception as error:
+            self._gate.failed(provider.name)
             PROVIDER_REQUESTS.labels(provider.name.value, "error").inc()
             logger.error(
                 "provider search failed",
