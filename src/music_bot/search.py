@@ -81,11 +81,20 @@ class SearchService:
             return [], False
 
         if self._admit is not None:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                semaphore.release()
+                PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
+                return [], False
             try:
-                admitted = await self._admit(provider.name)
+                admitted = await asyncio.wait_for(self._admit(provider.name), timeout=remaining)
             except asyncio.CancelledError:
                 semaphore.release()
                 raise
+            except TimeoutError:
+                semaphore.release()
+                PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
+                return [], False
             except Exception:
                 semaphore.release()
                 PROVIDER_REQUESTS.labels(provider.name.value, "admission_error").inc()

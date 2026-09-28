@@ -373,3 +373,20 @@ async def test_cancelled_provider_admission_releases_slot() -> None:
         await first
     assert await service.search("second", 1) == []
     assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_provider_admission_obeys_search_deadline() -> None:
+    class EmptyProvider:
+        name = Provider.ITUNES
+
+        def search(self, query: str, limit: int) -> list[Track]:
+            raise AssertionError("provider search started after the deadline")
+
+    async def admit(provider: Provider) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    service = SearchService([EmptyProvider()], timeout_seconds=0.05, admit=admit)
+    with pytest.raises(SearchBusyError):
+        await asyncio.wait_for(service.search("slow admission", 1), timeout=0.5)
