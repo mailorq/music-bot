@@ -25,6 +25,8 @@ int main(int argc, char *argv[]) {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) {
         return 70;
     }
+    // python locates its virtualenv relative to argv[0]
+    argv[0] = (char *)target;
     execv(target, argv);
     return 71;
 }

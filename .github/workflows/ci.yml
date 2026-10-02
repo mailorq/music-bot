@@ -36,6 +36,11 @@ jobs:
       - run: docker run --rm -v "$PWD/observability/alloy.alloy:/etc/alloy/config.alloy:ro" grafana/alloy:v1.19.1 validate /etc/alloy/config.alloy
       - run: docker build --tag music-bot:ci .
       - run: docker run --rm --entrypoint python -e BOT_TOKEN=123456:testtoken music-bot:ci -c "import music_bot.main; import music_bot.worker"
+      - name: guarded python import smoke
+        run: >-
+          docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges
+          --entrypoint python-guard music-bot:ci
+          -c "import sys, music_bot.direct_extract, music_bot.bandcamp_search, music_bot.youtube_search, music_bot.media_job; assert sys.prefix == '/app/.venv' and sys.prefix != sys.base_prefix"
       - run: >-
           docker run --rm --entrypoint sh music-bot:ci -ec
           'deno --version && python -c "import yt_dlp_ejs" &&
