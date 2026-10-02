@@ -1,0 +1,112 @@
+{
+  "revision": "c732a67",
+  "checked_at": "2026-10-02T21:50:59.804304+00:00",
+  "soundcloud_credentials": "temporary public frontend identifier; deployment credentials not verified",
+  "results": [
+    {
+      "url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+      "metadata": "passed",
+      "status": "passed",
+      "bytes": 5151630,
+      "probe": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "mp3",
+            "codec_type": "audio",
+            "disposition": {
+              "attached_pic": 0
+            }
+          },
+          {
+            "codec_name": "mjpeg",
+            "codec_type": "video",
+            "disposition": {
+              "attached_pic": 1
+            }
+          }
+        ],
+        "format": {
+          "duration": "213.072000",
+          "tags": {
+            "artist": "Rick Astley",
+            "title": "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)"
+          }
+        }
+      },
+      "cleaned": true,
+      "elapsed_ms": 12524
+    },
+    {
+      "url": "https://music.apple.com/us/song/1559885421",
+      "metadata": "passed",
+      "status": "passed",
+      "bytes": 5092065,
+      "probe": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "mp3",
+            "codec_type": "audio",
+            "disposition": {
+              "attached_pic": 0
+            }
+          },
+          {
+            "codec_name": "mjpeg",
+            "codec_type": "video",
+            "disposition": {
+              "attached_pic": 1
+            }
+          }
+        ],
+        "format": {
+          "duration": "211.992000",
+          "tags": {
+            "artist": "Rick Astley",
+            "title": "Never Gonna Give You Up"
+          }
+        }
+      },
+      "cleaned": true,
+      "elapsed_ms": 11097
+    },
+    {
+      "url": "https://soundcloud.com/k92label/noah-tauber-first-light-k92-u100",
+      "metadata": "passed",
+      "status": "passed",
+      "bytes": 8043778,
+      "probe": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "mp3",
+            "codec_type": "audio",
+            "disposition": {
+              "attached_pic": 0
+            }
+          },
+          {
+            "codec_name": "mjpeg",
+            "codec_type": "video",
+            "disposition": {
+              "attached_pic": 1
+            }
+          }
+        ],
+        "format": {
+          "duration": "335.046531",
+          "tags": {
+            "artist": "K92 Records",
+            "title": "Noah Tauber - First Light [K92]"
+          }
+        }
+      },
+      "cleaned": true,
+      "elapsed_ms": 10292
+    }
+  ]
+}

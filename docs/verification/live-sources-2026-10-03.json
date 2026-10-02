@@ -1,0 +1,285 @@
+{
+  "checked_at": "2026-10-02T21:44:04.379689+00:00",
+  "python": "3.14.7",
+  "dependencies": {
+    "yt-dlp": "2026.8.19",
+    "spotipy": "2.26.0",
+    "soundcloud-v2": "1.7.0"
+  },
+  "summary": {
+    "passed": 39,
+    "failed": 0,
+    "skipped": 3
+  },
+  "results": [
+    {
+      "phase": "boundary",
+      "url": "http://malicious.com/test",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://open.spotify.com.evil.com/track/0HNYNlw8qpQl0tIV6eDiJm",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://127.0.0.1/test",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://169.254.169.254/latest/meta-data/",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://open.spotify.com:443/track/0HNYNlw8qpQl0tIV6eDiJm",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://user@open.spotify.com/track/0HNYNlw8qpQl0tIV6eDiJm",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://open.spotify.com/intl-fr/album/0HNYNlw8qpQl0tIV6eDiJm",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://music.apple.com/jp/album/1549485242",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://soundcloud.com/k92label/sets/first-light",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://kevinmacleod.bandcamp.com/album/complete-collection-creative-commons",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://youtube.com/shorts/dQw4w9WgXcQ",
+      "status": "passed"
+    },
+    {
+      "phase": "boundary",
+      "url": "https://music.apple.com/jp/song/%252f/1549485434",
+      "status": "passed"
+    },
+    {
+      "phase": "parse",
+      "url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&index=1",
+      "status": "passed",
+      "canonical": "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+    },
+    {
+      "phase": "parse",
+      "url": "https://youtube.com/watch?v=dQw4w9WgXcQ",
+      "status": "passed",
+      "canonical": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    },
+    {
+      "phase": "parse",
+      "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ",
+      "status": "passed",
+      "canonical": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    },
+    {
+      "phase": "parse",
+      "url": "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+      "status": "passed",
+      "canonical": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    },
+    {
+      "phase": "parse",
+      "url": "https://youtu.be/dQw4w9WgXcQ?si=share",
+      "status": "passed",
+      "canonical": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    },
+    {
+      "phase": "parse",
+      "url": "https://open.spotify.com/track/0HNYNlw8qpQl0tIV6eDiJm?si=share",
+      "status": "passed",
+      "canonical": "https://open.spotify.com/track/0HNYNlw8qpQl0tIV6eDiJm"
+    },
+    {
+      "phase": "parse",
+      "url": "https://open.spotify.com/intl-fr/track/0HNYNlw8qpQl0tIV6eDiJm",
+      "status": "passed",
+      "canonical": "https://open.spotify.com/track/0HNYNlw8qpQl0tIV6eDiJm"
+    },
+    {
+      "phase": "parse",
+      "url": "https://music.apple.com/us/song/never-gonna-give-you-up/1559885421",
+      "status": "passed",
+      "canonical": "https://music.apple.com/us/song/1559885421"
+    },
+    {
+      "phase": "parse",
+      "url": "https://music.apple.com/us/album/never-gonna-give-you-up/1559885420?i=1559885421&uo=4",
+      "status": "passed",
+      "canonical": "https://music.apple.com/us/song/1559885421"
+    },
+    {
+      "phase": "parse",
+      "url": "https://music.apple.com/jp/song/1549485434",
+      "status": "passed",
+      "canonical": "https://music.apple.com/jp/song/1549485434"
+    },
+    {
+      "phase": "parse",
+      "url": "https://music.apple.com/jp/song/\u591c\u306b\u99c6\u3051\u308b/1549485434",
+      "status": "passed",
+      "canonical": "https://music.apple.com/jp/song/1549485434"
+    },
+    {
+      "phase": "parse",
+      "url": "https://music.apple.com/jp/song/%E5%A4%9C%E3%81%AB/1549485434",
+      "status": "passed",
+      "canonical": "https://music.apple.com/jp/song/1549485434"
+    },
+    {
+      "phase": "parse",
+      "url": "https://music.apple.com/jp/album/1549485242?i=1549485434",
+      "status": "passed",
+      "canonical": "https://music.apple.com/jp/song/1549485434"
+    },
+    {
+      "phase": "parse",
+      "url": "https://music.apple.com/jp/album/%E5%A4%9C%E3%81%AB/1549485242?i=1549485434&uo=4",
+      "status": "passed",
+      "canonical": "https://music.apple.com/jp/song/1549485434"
+    },
+    {
+      "phase": "parse",
+      "url": "https://soundcloud.com/k92label/noah-tauber-first-light-k92-u100",
+      "status": "passed",
+      "canonical": "https://soundcloud.com/k92label/noah-tauber-first-light-k92-u100"
+    },
+    {
+      "phase": "parse",
+      "url": "https://www.soundcloud.com/k92label/noah-tauber-first-light-k92-u100?si=share",
+      "status": "passed",
+      "canonical": "https://soundcloud.com/k92label/noah-tauber-first-light-k92-u100"
+    },
+    {
+      "phase": "parse",
+      "url": "https://kevinmacleod.bandcamp.com/track/wholesome?from=search",
+      "status": "passed",
+      "canonical": "https://kevinmacleod.bandcamp.com/track/wholesome"
+    },
+    {
+      "phase": "short",
+      "url": "https://spotify.link/TIG6rLB7yDb",
+      "status": "passed",
+      "canonical": "https://open.spotify.com/track/56y1jOTK0XSvJzVv9vHQBK",
+      "elapsed_ms": 855
+    },
+    {
+      "phase": "short",
+      "url": "https://on.soundcloud.com/4omXMEMeAitNr3mK6",
+      "status": "passed",
+      "canonical": "https://soundcloud.com/k92label/noah-tauber-first-light-k92-u100",
+      "elapsed_ms": 151
+    },
+    {
+      "phase": "short",
+      "url": "https://spotify.link/c1PSOk0RtXb",
+      "status": "passed",
+      "elapsed_ms": 649
+    },
+    {
+      "phase": "short",
+      "url": "https://on.soundcloud.com/pJMG9",
+      "status": "passed",
+      "elapsed_ms": 78
+    },
+    {
+      "phase": "metadata",
+      "url": "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+      "status": "passed",
+      "title": "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)",
+      "artist": "Rick Astley",
+      "duration_seconds": 213,
+      "artwork": true,
+      "elapsed_ms": 3633
+    },
+    {
+      "phase": "metadata",
+      "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "status": "passed",
+      "title": "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)",
+      "artist": "Rick Astley",
+      "duration_seconds": 213,
+      "artwork": true,
+      "elapsed_ms": 3719
+    },
+    {
+      "phase": "metadata",
+      "url": "https://open.spotify.com/track/0HNYNlw8qpQl0tIV6eDiJm",
+      "status": "skipped",
+      "reason": "missing credentials"
+    },
+    {
+      "phase": "metadata",
+      "url": "https://music.apple.com/us/song/1559885421",
+      "status": "passed",
+      "title": "Never Gonna Give You Up",
+      "artist": "Rick Astley",
+      "duration_seconds": 213,
+      "artwork": true,
+      "elapsed_ms": 147
+    },
+    {
+      "phase": "metadata",
+      "url": "https://music.apple.com/jp/song/1549485434",
+      "status": "passed",
+      "title": "\u591c\u306b\u99c6\u3051\u308b (\u30a2\u30f3\u30c6\u30a3\u30fc\u30af\u30aa\u30eb\u30b4\u30fc\u30eb)",
+      "artist": "\u30aa\u30eb\u30b4\u30fc\u30eb\u30b5\u30a6\u30f3\u30c9 J-POP",
+      "duration_seconds": 268,
+      "artwork": true,
+      "elapsed_ms": 152
+    },
+    {
+      "phase": "metadata",
+      "url": "https://soundcloud.com/k92label/noah-tauber-first-light-k92-u100",
+      "status": "skipped",
+      "reason": "missing credentials"
+    },
+    {
+      "phase": "metadata",
+      "url": "https://kevinmacleod.bandcamp.com/track/wholesome",
+      "status": "passed",
+      "title": "Kevin MacLeod - Wholesome",
+      "artist": "Kevin MacLeod",
+      "duration_seconds": 363,
+      "artwork": true,
+      "elapsed_ms": 2312
+    },
+    {
+      "phase": "metadata",
+      "url": "https://open.spotify.com/track/56y1jOTK0XSvJzVv9vHQBK",
+      "status": "skipped",
+      "reason": "missing credentials"
+    },
+    {
+      "phase": "mp3",
+      "url": "https://kevinmacleod.bandcamp.com/track/wholesome",
+      "status": "passed",
+      "bytes": 8843404,
+      "cover": true,
+      "title_tag": true,
+      "artist_tag": true,
+      "temporary_directory_removed": true,
+      "elapsed_ms": 7992
+    }
+  ],
+  "revision": "c732a67",
+  "audio_rechecked_at": "2026-10-02T21:54:29.696764+00:00"
+}

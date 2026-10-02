@@ -1,0 +1,123 @@
+{
+  "revision": "82243e6",
+  "users": 10,
+  "spawn_rate": 5,
+  "run_seconds": 60,
+  "providers": "synthetic",
+  "telegram": "local stub",
+  "media_workers": false,
+  "http_requests": 4457,
+  "requests_per_second": 74.6,
+  "webhook_posts": 2430,
+  "stub_gets": 2027,
+  "p95_ms": 14,
+  "p99_ms": 22,
+  "errors": 0,
+  "direct": {
+    "requests": 454,
+    "admitted": 4,
+    "backpressure": 450,
+    "p95_ms": 23,
+    "p99_ms": 34
+  },
+  "database": {
+    "pending": 20,
+    "active_track_duplicates": 0,
+    "idle_connections": 3
+  },
+  "rabbitmq_ready_after_dispatch": 20,
+  "resources": {
+    "before": [
+      {
+        "BlockIO": "483kB / 77.8kB",
+        "CPUPerc": "15.79%",
+        "Container": "music-bot-links-bot-1",
+        "ID": "473728e21313",
+        "MemPerc": "42.10%",
+        "MemUsage": "215.6MiB / 512MiB",
+        "Name": "music-bot-links-bot-1",
+        "NetIO": "94.2kB / 173kB",
+        "PIDs": "3"
+      },
+      {
+        "BlockIO": "7.58MB / 55.3MB",
+        "CPUPerc": "0.00%",
+        "Container": "music-bot-links-postgres-1",
+        "ID": "50c62fba6fd1",
+        "MemPerc": "4.80%",
+        "MemUsage": "49.15MiB / 1GiB",
+        "Name": "music-bot-links-postgres-1",
+        "NetIO": "75.7kB / 51.6kB",
+        "PIDs": "10"
+      },
+      {
+        "BlockIO": "741kB / 0B",
+        "CPUPerc": "0.12%",
+        "Container": "music-bot-links-redis-rate-1",
+        "ID": "63faeafe0fb3",
+        "MemPerc": "2.04%",
+        "MemUsage": "3.91MiB / 192MiB",
+        "Name": "music-bot-links-redis-rate-1",
+        "NetIO": "78.6kB / 7.12kB",
+        "PIDs": "6"
+      },
+      {
+        "BlockIO": "4.78MB / 0B",
+        "CPUPerc": "0.15%",
+        "Container": "music-bot-links-redis-cache-1",
+        "ID": "2be6105543de",
+        "MemPerc": "1.86%",
+        "MemUsage": "5.957MiB / 320MiB",
+        "Name": "music-bot-links-redis-cache-1",
+        "NetIO": "8.77kB / 3.34kB",
+        "PIDs": "6"
+      }
+    ],
+    "after": [
+      {
+        "BlockIO": "483kB / 623kB",
+        "CPUPerc": "0.01%",
+        "Container": "music-bot-links-bot-1",
+        "ID": "473728e21313",
+        "MemPerc": "42.47%",
+        "MemUsage": "217.4MiB / 512MiB",
+        "Name": "music-bot-links-bot-1",
+        "NetIO": "5.21MB / 12.6MB",
+        "PIDs": "5"
+      },
+      {
+        "BlockIO": "7.58MB / 73.1MB",
+        "CPUPerc": "0.02%",
+        "Container": "music-bot-links-postgres-1",
+        "ID": "50c62fba6fd1",
+        "MemPerc": "5.30%",
+        "MemUsage": "54.32MiB / 1GiB",
+        "Name": "music-bot-links-postgres-1",
+        "NetIO": "1.58MB / 1.12MB",
+        "PIDs": "12"
+      },
+      {
+        "BlockIO": "741kB / 0B",
+        "CPUPerc": "0.25%",
+        "Container": "music-bot-links-redis-rate-1",
+        "ID": "63faeafe0fb3",
+        "MemPerc": "2.37%",
+        "MemUsage": "4.555MiB / 192MiB",
+        "Name": "music-bot-links-redis-rate-1",
+        "NetIO": "7.35MB / 416kB",
+        "PIDs": "6"
+      },
+      {
+        "BlockIO": "4.78MB / 0B",
+        "CPUPerc": "0.29%",
+        "Container": "music-bot-links-redis-cache-1",
+        "ID": "2be6105543de",
+        "MemPerc": "2.06%",
+        "MemUsage": "6.586MiB / 320MiB",
+        "Name": "music-bot-links-redis-cache-1",
+        "NetIO": "945kB / 631kB",
+        "PIDs": "6"
+      }
+    ]
+  }
+}
