@@ -216,7 +216,11 @@ class Mp3Downloader:
                 direct.provider is track.provider
                 or {direct.provider, track.provider} == {Provider.YOUTUBE, Provider.YOUTUBE_MUSIC}
             )
-            and (url != track.url or direct.clean_url == track.url)
+            and (
+                track.provider is Provider.ITUNES
+                or url != track.url
+                or direct.clean_url == track.url
+            )
         )
 
     @staticmethod

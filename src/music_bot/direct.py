@@ -4,6 +4,7 @@ import re
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import orjson
@@ -122,13 +123,28 @@ class DirectResolver:
 
     @staticmethod
     async def _apple_lookup(direct: DirectTrackUrl) -> Track:
-        async with httpx.AsyncClient(timeout=3, follow_redirects=False) as client:
-            response = await client.get(
-                "https://itunes.apple.com/lookup",
-                params={"id": direct.track_id, "entity": "song", "limit": 1},
-            )
-            response.raise_for_status()
-            payload = _AppleLookup.model_validate(response.json())
+        country = urlsplit(direct.clean_url).path.split("/")[1]
+        async with asyncio.timeout(3):
+            async with httpx.AsyncClient(
+                timeout=3, follow_redirects=False, trust_env=False
+            ) as client:
+                async with client.stream(
+                    "GET",
+                    "https://itunes.apple.com/lookup",
+                    params={
+                        "id": direct.track_id,
+                        "country": country,
+                        "entity": "song",
+                        "limit": 1,
+                    },
+                ) as response:
+                    response.raise_for_status()
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=4096):
+                        body.extend(chunk)
+                        if len(body) > 64 * 1024:
+                            raise DirectMetadataInvalid("apple lookup response is too large")
+        payload = _AppleLookup.model_validate_json(body)
         for item in payload.results:
             try:
                 song = _AppleSong.model_validate(item)

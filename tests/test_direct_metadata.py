@@ -18,6 +18,7 @@ async def test_apple_lookup_accepts_only_requested_song_and_duration(
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "itunes.apple.com"
         assert request.url.params["id"] == "456"
+        assert request.url.params["country"] == "us"
         return httpx.Response(
             200,
             json={
@@ -51,6 +52,54 @@ async def test_apple_lookup_accepts_only_requested_song_and_duration(
     assert track.provider_id == "456"
     assert track.duration_seconds == 1200
     assert track.direct
+
+
+@pytest.mark.asyncio
+async def test_apple_lookup_preserves_requested_storefront(monkeypatch: pytest.MonkeyPatch) -> None:
+    direct = parse_direct_track_url("https://music.apple.com/jp/song/1549485434")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["country"] == "jp"
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "kind": "song",
+                        "trackId": 1549485434,
+                        "trackName": "夜に駆ける",
+                        "artistName": "オルゴールサウンド J-POP",
+                        "trackTimeMillis": 268933,
+                    }
+                ]
+            },
+        )
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        "music_bot.direct.httpx.AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    track = await DirectResolver(None, None).resolve(direct)
+    assert track.title == "夜に駆ける"
+    assert track.provider_id == "1549485434"
+    assert track.url == "https://music.apple.com/jp/song/1549485434"
+
+
+@pytest.mark.asyncio
+async def test_apple_lookup_bounds_response_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        "music_bot.direct.httpx.AsyncClient",
+        lambda **kwargs: original(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"x" * 65537)),
+            **kwargs,
+        ),
+    )
+    with pytest.raises(DirectMetadataInvalid, match="too large"):
+        await DirectResolver(None, None).resolve(
+            parse_direct_track_url("https://music.apple.com/us/song/456")
+        )
 
 
 @pytest.mark.asyncio

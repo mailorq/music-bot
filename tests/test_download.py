@@ -447,6 +447,22 @@ def test_direct_download_rejects_changed_track_before_network(
         download.Mp3Downloader().download(track, tmp_path)
 
 
+def test_pending_apple_job_with_former_canonical_url_preserves_identity() -> None:
+    track = Track(
+        provider=Provider.ITUNES,
+        provider_id="1559885421",
+        duration_seconds=213,
+        title="Never Gonna Give You Up",
+        artist="Rick Astley",
+        url="https://music.apple.com/us/album/never-gonna-give-you-up/1559885420?i=1559885421",
+        direct=True,
+    )
+    assert download.Mp3Downloader._valid_direct_identity(track, track.url)
+    assert not download.Mp3Downloader._valid_direct_identity(
+        track, "https://music.apple.com/us/song/1559885422"
+    )
+
+
 def test_direct_download_strips_playlist_fields_before_second_fetch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

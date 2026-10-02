@@ -42,13 +42,13 @@ from music_bot.url_parser import (
             "https://music.apple.com/us/album/example/123456?i=987654&uo=4",
             Provider.ITUNES,
             "987654",
-            "https://music.apple.com/us/album/example/123456?i=987654",
+            "https://music.apple.com/us/song/987654",
         ),
         (
             "https://music.apple.com/us/song/example/987654?uo=4",
             Provider.ITUNES,
             "987654",
-            "https://music.apple.com/us/song/example/987654",
+            "https://music.apple.com/us/song/987654",
         ),
         (
             "https://www.soundcloud.com/artist/example-track?si=sample",
@@ -98,6 +98,79 @@ def test_direct_track_url_is_canonical(
 )
 def test_untrusted_or_ambiguous_urls_are_rejected(url: str) -> None:
     with pytest.raises(InvalidTrackUrl):
+        parse_direct_track_url(url)
+
+
+@pytest.mark.parametrize("prefix", ["intl-fr/", "intl-ja/", "intl-uk/", ""])
+def test_spotify_localized_track_preserves_identity(prefix: str) -> None:
+    parsed = parse_direct_track_url(
+        f"https://open.spotify.com/{prefix}track/0HNYNlw8qpQl0tIV6eDiJm?si=share"
+    )
+    assert parsed.provider is Provider.SPOTIFY
+    assert parsed.track_id == "0HNYNlw8qpQl0tIV6eDiJm"
+    assert parsed.clean_url == "https://open.spotify.com/track/0HNYNlw8qpQl0tIV6eDiJm"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "song/1549485434",
+        "song/%E5%A4%9C%E3%81%AB%E9%A7%86%E3%81%91%E3%82%8B/1549485434",
+        "song/夜に駆ける/1549485434",
+        "album/1549485242?i=1549485434",
+        "album/%E5%A4%9C%E3%81%AB%E9%A7%86%E3%81%91%E3%82%8B/1549485242?i=1549485434&uo=4",
+    ],
+)
+def test_apple_localized_paths_discard_display_slug(path: str) -> None:
+    parsed = parse_direct_track_url(f"https://music.apple.com/jp/{path}")
+    assert parsed.provider is Provider.ITUNES
+    assert parsed.track_id == "1549485434"
+    assert parsed.clean_url == "https://music.apple.com/jp/song/1549485434"
+    assert parse_direct_track_url(parsed.clean_url) == parsed
+
+
+@pytest.mark.parametrize(
+    "slug",
+    [
+        "%2f",
+        "%5c",
+        "%3f",
+        "%23",
+        "%40",
+        "%3a",
+        "%252f",
+        "%00",
+        "%0a",
+        "%7f",
+        "%c0%af",
+        "%ff",
+        "%",
+        "%GG",
+        "..",
+        "%2e%2e",
+        "title%20song",
+        "%E2%80%AEtitle",
+    ],
+)
+def test_apple_slug_rejects_encoded_delimiters_and_invalid_utf8(slug: str) -> None:
+    with pytest.raises(InvalidTrackUrl):
+        parse_direct_track_url(f"https://music.apple.com/jp/song/{slug}/1549485434")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://music.apple.com/%6ap/song/1549485434",
+        "https://music.apple.com/jp/song/%31%35%34%39%34%38%35%34%33%34",
+        "https://music.apple.com/jp/song/title/1549485434?i=1549485434&i=1549485434",
+        "https://music.apple.com/jp/song/title/1549485434?l=日本語",
+        "https://open.spotify.com/intl-fr/album/0HNYNlw8qpQl0tIV6eDiJm",
+        "https://open.spotify.com/intl-fr/playlist/0HNYNlw8qpQl0tIV6eDiJm",
+        "https://soundcloud.com/artist/夜に駆ける",
+    ],
+)
+def test_localized_support_does_not_expand_other_url_boundaries(url: str) -> None:
+    with pytest.raises((InvalidTrackUrl, UnsupportedTrackResource)):
         parse_direct_track_url(url)
 
 

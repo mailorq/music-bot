@@ -1,13 +1,14 @@
 import re
-from urllib.parse import parse_qsl, urlsplit
+import unicodedata
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from music_bot.models import DirectTrackUrl, Provider
 
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
-_SPOTIFY_TRACK = re.compile(r"/track/([A-Za-z0-9]{22})/?\Z")
+_SPOTIFY_TRACK = re.compile(r"/(?:intl-[a-z]{2}/)?track/([A-Za-z0-9]{22})/?\Z")
 _SHORT_PATH = re.compile(r"/([A-Za-z0-9_-]{1,64})/?\Z")
-_APPLE_SONG = re.compile(r"/([a-z]{2})/song/([A-Za-z0-9-]+)/([1-9][0-9]{0,19})/?\Z")
-_APPLE_ALBUM = re.compile(r"/([a-z]{2})/album/([A-Za-z0-9-]+)/([1-9][0-9]{0,19})/?\Z")
+_APPLE_SONG = re.compile(r"/([a-z]{2})/song/(?:([^/]{1,1024})/)?([1-9][0-9]{0,19})/?\Z")
+_APPLE_ALBUM = re.compile(r"/([a-z]{2})/album/(?:([^/]{1,1024})/)?([1-9][0-9]{0,19})/?\Z")
 _SOUNDCLOUD_TRACK = re.compile(r"/([A-Za-z0-9_-]{1,60})/([A-Za-z0-9_-]{1,60})/?\Z")
 _BANDCAMP_HOST = re.compile(r"([a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?)\.bandcamp\.com\Z")
 _BANDCAMP_TRACK = re.compile(r"/track/([a-z0-9-]{1,80})/?\Z")
@@ -28,16 +29,34 @@ def looks_like_url(value: str) -> bool:
 
 
 def _query_pairs(query: str) -> list[tuple[str, str]]:
-    if len(query) > 512:
-        raise InvalidTrackUrl("query is too long")
+    if len(query) > 512 or not query.isascii():
+        raise InvalidTrackUrl("invalid query length or characters")
     try:
         return parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=8)
     except ValueError as error:
         raise InvalidTrackUrl("invalid query") from error
 
 
+def _validate_apple_slug(slug: str | None) -> None:
+    if slug is None:
+        return
+    if re.search(r"%(?![0-9A-Fa-f]{2})", slug):
+        raise InvalidTrackUrl("invalid apple slug encoding")
+    try:
+        decoded = unquote(slug, encoding="utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise InvalidTrackUrl("invalid apple slug encoding") from error
+    if decoded in {".", ".."} or any(
+        character in "/\\?#@:%"
+        or character.isspace()
+        or unicodedata.category(character)[0] in {"C", "Z"}
+        for character in decoded
+    ):
+        raise InvalidTrackUrl("invalid apple display slug")
+
+
 def _parse_short_url(value: str, expected_host: str) -> str | None:
-    if not 1 <= len(value) <= 2048 or any(not 33 <= ord(character) <= 126 for character in value):
+    if not 1 <= len(value) <= 2048:
         raise InvalidTrackUrl("invalid url characters")
     try:
         parsed = urlsplit(value)
@@ -47,6 +66,8 @@ def _parse_short_url(value: str, expected_host: str) -> str | None:
         raise InvalidTrackUrl("invalid url syntax") from error
     if host != expected_host:
         return None
+    if any(not 33 <= ord(character) <= 126 for character in value):
+        raise InvalidTrackUrl("invalid url characters")
     if (
         parsed.scheme != "https"
         or port is not None
@@ -75,7 +96,9 @@ def parse_soundcloud_short_url(value: str) -> str | None:
 
 
 def parse_direct_track_url(value: str) -> DirectTrackUrl:
-    if not 1 <= len(value) <= 2048 or any(not 33 <= ord(character) <= 126 for character in value):
+    if not 1 <= len(value) <= 2048 or any(
+        ord(character) < 33 or ord(character) == 127 for character in value
+    ):
         raise InvalidTrackUrl("invalid url characters")
     if "\\" in value or "#" in value:
         raise InvalidTrackUrl("invalid url syntax")
@@ -93,7 +116,7 @@ def parse_direct_track_url(value: str) -> DirectTrackUrl:
         or parsed.password is not None
         or "@" in parsed.netloc
         or "%" in parsed.netloc
-        or "%" in parsed.path
+        or (host != "music.apple.com" and ("%" in parsed.path or not value.isascii()))
         or parsed.fragment
     ):
         raise InvalidTrackUrl("untrusted url")
@@ -144,6 +167,7 @@ def parse_direct_track_url(value: str) -> DirectTrackUrl:
         song = _APPLE_SONG.fullmatch(parsed.path)
         album = _APPLE_ALBUM.fullmatch(parsed.path)
         if song is not None:
+            _validate_apple_slug(song.group(2))
             identifier = song.group(3)
             ids = [item for key, item in pairs if key == "i"]
             if len(ids) > 1 or (ids and ids[0] != identifier):
@@ -151,19 +175,17 @@ def parse_direct_track_url(value: str) -> DirectTrackUrl:
             return DirectTrackUrl(
                 provider=Provider.ITUNES,
                 track_id=identifier,
-                clean_url=f"https://music.apple.com/{song.group(1)}/song/{song.group(2)}/{identifier}",
+                clean_url=f"https://music.apple.com/{song.group(1)}/song/{identifier}",
             )
         if album is not None:
+            _validate_apple_slug(album.group(2))
             ids = [item for key, item in pairs if key == "i"]
             if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,19}", ids[0]):
                 raise UnsupportedTrackResource("apple album requires a song id")
             return DirectTrackUrl(
                 provider=Provider.ITUNES,
                 track_id=ids[0],
-                clean_url=(
-                    f"https://music.apple.com/{album.group(1)}/album/"
-                    f"{album.group(2)}/{album.group(3)}?i={ids[0]}"
-                ),
+                clean_url=f"https://music.apple.com/{album.group(1)}/song/{ids[0]}",
             )
         if "/album/" in parsed.path or "/playlist/" in parsed.path:
             raise UnsupportedTrackResource("apple resource is not a track")

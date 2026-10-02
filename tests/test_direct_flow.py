@@ -75,8 +75,18 @@ async def test_oversized_text_is_dropped_before_url_classification(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123",
+        "https://music.apple.com/jp/song/夜に駆ける/1549485434",
+        "https://music.apple.com/jp/album/%E5%A4%9C%E3%81%AB/1549485242?i=1549485434",
+        "https://open.spotify.com/intl-fr/track/0HNYNlw8qpQl0tIV6eDiJm?si=share",
+    ],
+)
 async def test_valid_url_uses_direct_job_without_result_session(
     monkeypatch: pytest.MonkeyPatch,
+    url: str,
 ) -> None:
     app = main.MusicBot.__new__(main.MusicBot)
     app.limiter = Limiter()
@@ -85,12 +95,13 @@ async def test_valid_url_uses_direct_job_without_result_session(
 
     class Resolver:
         async def resolve(self, direct: object) -> Track:
+            assert isinstance(direct, DirectTrackUrl)
             return Track(
-                provider=Provider.YOUTUBE_MUSIC,
-                provider_id="dQw4w9WgXcQ",
+                provider=direct.provider,
+                provider_id=direct.track_id,
                 title="Never Gonna Give You Up",
                 artist="Rick Astley",
-                url="https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+                url=direct.clean_url,
                 duration_seconds=212,
                 direct=True,
             )
@@ -104,7 +115,7 @@ async def test_valid_url_uses_direct_job_without_result_session(
     app.direct = Resolver()
     monkeypatch.setattr(main, "get_download_status", status)
     monkeypatch.setattr(main.MusicBot, "_schedule_download", schedule)
-    message = FakeMessage("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123")
+    message = FakeMessage(url)
     await app.on_message(message)
     assert len(called) == 1
     assert called[0]["dedupe_active_track"] is True
