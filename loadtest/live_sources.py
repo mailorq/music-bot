@@ -203,6 +203,32 @@ def check_bandcamp_audio(track: Track) -> Result:
                 timeout=450,
             )
             result.update(status="passed", bytes=(Path(directory) / "track.mp3").stat().st_size)
+            probe = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_type:stream_disposition=attached_pic:format_tags=title,artist",
+                    "-of",
+                    "json",
+                    str(Path(directory) / "track.mp3"),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                timeout=15,
+            )
+            media = json.loads(probe.stdout)
+            result["cover"] = any(
+                stream.get("disposition", {}).get("attached_pic") == 1
+                for stream in media.get("streams", [])
+            )
+            tags = media.get("format", {}).get("tags", {})
+            result["title_tag"] = tags.get("title") == track.title
+            result["artist_tag"] = tags.get("artist") == track.artist
+            if not result["title_tag"] or not result["artist_tag"]:
+                result.update(status="failed", error="unexpected mp3 tags")
         result["temporary_directory_removed"] = not Path(directory).exists()
     except Exception as error:
         result.update(status="failed", error=type(error).__name__)
