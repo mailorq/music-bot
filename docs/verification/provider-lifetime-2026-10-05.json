@@ -1,0 +1,37 @@
+{
+  "checked_on": "2026-10-05",
+  "container": {
+    "memory_mib": 512,
+    "cpus": 1,
+    "pids_limit": 128,
+    "read_only": true,
+    "capabilities_dropped": "all",
+    "no_new_privileges": true
+  },
+  "guarded_child": "passed",
+  "fd_before": 7,
+  "fd_after": 7,
+  "results": [
+    {
+      "provider": "itunes",
+      "status": "ok",
+      "tracks": 1,
+      "elapsed_ms": 259,
+      "running_after": 0
+    },
+    {
+      "provider": "bandcamp",
+      "status": "ok",
+      "tracks": 1,
+      "elapsed_ms": 3812,
+      "running_after": 0
+    },
+    {
+      "provider": "youtube",
+      "status": "busy",
+      "elapsed_ms": 4005,
+      "running_after": 0
+    }
+  ],
+  "scope": "one sequential live sample; sdk thread wall lifetime and sustained capacity remain unverified"
+}

@@ -177,3 +177,19 @@ The independent post-change reviewer found no new confirmed critical or high-sev
 The 2026-10-03 live audit supersedes earlier fixture-only provider conclusions. It found a critical native wrapper defect: python-guard retained its wrapper argv[0], so child Python lost the virtualenv and could not import the project. The wrapper and CI package-import gate were corrected. Localized Spotify paths, optional localized Apple slugs and Apple storefront lookup were also corrected; old pending Apple jobs retain their identity.
 
 Real metadata, four MP3 sample paths, artwork/tags, temporary cleanup, parent-death handling, 15-form webhook smoke, local 60-second Locust and all three CI jobs passed within the documented scope. Spotify credentialed metadata remains unverified. See [live-links.md](live-links.md) and its JSON records for exact cases, metrics and remaining limits. Earlier zero-finding statements did not exercise guarded application imports and do not certify this previously broken path.
+
+## provider cancellation and shutdown
+
+The 2026-10-05 independent read-only audit reproduced a 600 ms SDK call returning a busy response after 52 ms while its slot stayed occupied; the event loop finished only after 603 ms. Cancelling a 500 ms direct lookup also retained its slot. A local trickle response took 189 ms despite a 50 ms socket timeout. These prove the existing SDK wall-lifetime limit; request deadlines and socket timeouts are different mechanisms.
+
+| Confirmed behavior | Change | Remaining constraint |
+|---|---|---|
+| iTunes search occupied a thread after its caller timed out | Async HTTP, three-second wall deadline, 64 KiB decoded response cap and deterministic stream closure | Catalog quota and external availability still limit search |
+| Native searches and direct extraction continued after caller cancellation | Shared async child context kills, drains and reaps; stdout is bounded while reading | Native parent-death protection and deployment resource limits still apply |
+| Shutdown could leave cancellable calls running and admit waiting work | Close admission first, cancel async calls and await cleanup before releasing slots | Active synchronous SDK threads retain slots until real completion |
+
+Fresh Windows Python import samples were 448 ms / 61.14 MiB RSS for the provider module and 216 ms / 41.11 MiB for spotipy. These are local observations, not container sizing. Per-request SDK isolation would also discard the current Spotify token cache; no such migration was introduced. Independent post-change review passed the focused lifetime suite and a repeated-cancellation/reaping probe with no confirmed critical/high regression in the changed paths. Full-runtime zero-finding remains unsupported because the SDK lifetime limit is unresolved.
+
+Cancellation tests execute real local child processes. They cover timeout, repeated cancellation, shutdown, oversized output, nonzero exit, iTunes stream cleanup and retained SDK slot accounting. The CI native guard gate now runs the async child helper. See [Python task cancellation](https://docs.python.org/3/library/asyncio-task.html#task-cancellation), [subprocess management](https://docs.python.org/3/library/asyncio-subprocess.html) and [HTTPX async contexts](https://www.python-httpx.org/async/).
+
+The hardened 512 MiB / one-CPU container live probe returned one iTunes track in 259 ms and one Bandcamp track in 3,812 ms. YouTube fallback reached its four-second deadline and returned busy in 4,005 ms with no surviving tracked task. The async native-guard child smoke passed. File-descriptor count stayed at seven before and after the three calls. This is one sequential sample, not sustained capacity or a successful YouTube search claim. Exact results are in [provider-lifetime-2026-10-05.json](verification/provider-lifetime-2026-10-05.json).
