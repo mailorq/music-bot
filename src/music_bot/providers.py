@@ -1,9 +1,9 @@
+import asyncio
 import re
-import subprocess
 from contextlib import closing
 from functools import partial
 from itertools import islice
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 import httpx
 import orjson
@@ -17,7 +17,7 @@ from spotipy.oauth2 import SpotifyClientCredentials
 from ytmusicapi import YTMusic
 
 from music_bot.models import DirectTrackUrl, Provider, Track
-from music_bot.processes import python_child
+from music_bot.processes import run_python
 from music_bot.url_parser import InvalidTrackUrl, parse_direct_track_url
 
 
@@ -25,6 +25,16 @@ class SearchProvider(Protocol):
     name: Provider
 
     def search(self, query: str, limit: int) -> list[Track]: ...
+
+
+@runtime_checkable
+class AsyncSearchProvider(Protocol):
+    name: Provider
+
+    async def asearch(self, query: str, limit: int) -> list[Track]: ...
+
+
+type SearchBackend = SearchProvider | AsyncSearchProvider
 
 
 class _ProviderPayload(BaseModel):
@@ -263,14 +273,28 @@ class _ItunesResponse(_ProviderPayload):
 class iTunesSearchAdapter:
     name = Provider.ITUNES
 
-    def search(self, query: str, limit: int) -> list[Track]:
-        with httpx.Client(timeout=3, follow_redirects=False) as client:
-            response = client.get(
-                "https://itunes.apple.com/search",
-                params={"term": query, "media": "music", "entity": "song", "limit": min(limit, 10)},
-            )
-            response.raise_for_status()
-            payload = _ItunesResponse.model_validate(response.json())
+    async def asearch(self, query: str, limit: int) -> list[Track]:
+        async with asyncio.timeout(3):
+            async with httpx.AsyncClient(
+                timeout=3, follow_redirects=False, trust_env=False
+            ) as client:
+                async with client.stream(
+                    "GET",
+                    "https://itunes.apple.com/search",
+                    params={
+                        "term": query,
+                        "media": "music",
+                        "entity": "song",
+                        "limit": min(limit, 10),
+                    },
+                ) as response:
+                    response.raise_for_status()
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=4096):
+                        body.extend(chunk)
+                        if len(body) > 64 * 1024:
+                            raise ValueError("itunes search response is too large")
+        payload = _ItunesResponse.model_validate_json(body)
         tracks: list[Track] = []
         for item in payload.results:
             try:
@@ -302,28 +326,22 @@ class iTunesSearchAdapter:
 class BandcampAdapter:
     name = Provider.BANDCAMP
 
-    def search(self, query: str, limit: int) -> list[Track]:
-        completed = subprocess.run(
-            python_child("music_bot.bandcamp_search"),
-            input=orjson.dumps({"query": query, "limit": min(limit, 3)}),
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+    async def asearch(self, query: str, limit: int) -> list[Track]:
+        output = await run_python(
+            "music_bot.bandcamp_search",
+            orjson.dumps({"query": query, "limit": min(limit, 3)}),
             timeout=4,
         )
-        return TypeAdapter(list[Track]).validate_json(completed.stdout)
+        return TypeAdapter(list[Track]).validate_json(output)
 
 
 class YoutubeSearchProvider:
     name = Provider.YOUTUBE
 
-    def search(self, query: str, limit: int) -> list[Track]:
-        completed = subprocess.run(
-            python_child("music_bot.youtube_search"),
-            input=orjson.dumps({"query": query, "limit": min(limit, 5)}),
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+    async def asearch(self, query: str, limit: int) -> list[Track]:
+        output = await run_python(
+            "music_bot.youtube_search",
+            orjson.dumps({"query": query, "limit": min(limit, 5)}),
             timeout=4,
         )
-        return TypeAdapter(list[Track]).validate_json(completed.stdout)
+        return TypeAdapter(list[Track]).validate_json(output)

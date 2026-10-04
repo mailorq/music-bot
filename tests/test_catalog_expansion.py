@@ -1,13 +1,12 @@
-import subprocess
 import time
 from typing import Any
 
-import orjson
+import httpx
 import pytest
 
 from music_bot.bandcamp_search import search as bandcamp_search
 from music_bot.models import Provider, Track
-from music_bot.providers import BandcampAdapter, iTunesSearchAdapter
+from music_bot.providers import iTunesSearchAdapter
 from music_bot.search import SearchBusyError, SearchService
 from music_bot.youtube_search import search as youtube_search
 
@@ -23,35 +22,30 @@ class FakeResponse:
         return self.payload
 
 
-def test_itunes_filters_raw_millisecond_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Client:
-        def __init__(self, **kwargs: object) -> None:
-            assert kwargs["follow_redirects"] is False
+async def test_itunes_filters_raw_millisecond_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "itunes.apple.com"
+        assert request.url.path == "/search"
+        assert request.url.params["entity"] == "song"
+        records = [
+            {
+                "trackId": index,
+                "trackName": "Wonderwall",
+                "artistName": "Oasis",
+                "trackTimeMillis": duration,
+                "trackViewUrl": f"https://music.apple.com/us/song/{index}",
+                "artworkUrl100": "https://is1-ssl.mzstatic.com/art.jpg",
+            }
+            for index, duration in enumerate((29_999, 30_000, 1_200_000, 1_200_001))
+        ]
+        return httpx.Response(200, json={"results": records})
 
-        def __enter__(self) -> Client:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def get(self, url: str, params: dict[str, object]) -> FakeResponse:
-            assert url == "https://itunes.apple.com/search"
-            assert params["entity"] == "song"
-            records = [
-                {
-                    "trackId": index,
-                    "trackName": "Wonderwall",
-                    "artistName": "Oasis",
-                    "trackTimeMillis": duration,
-                    "trackViewUrl": f"https://music.apple.com/us/song/{index}",
-                    "artworkUrl100": "https://is1-ssl.mzstatic.com/art.jpg",
-                }
-                for index, duration in enumerate((29_999, 30_000, 1_200_000, 1_200_001))
-            ]
-            return FakeResponse({"results": records})
-
-    monkeypatch.setattr("music_bot.providers.httpx.Client", Client)
-    tracks = iTunesSearchAdapter().search("oasis wonderwall", 4)
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        "music_bot.providers.httpx.AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    tracks = await iTunesSearchAdapter().asearch("oasis wonderwall", 4)
 
     assert [track.provider_id for track in tracks] == ["1", "2"]
     assert [track.duration_seconds for track in tracks] == [30, 1200]
@@ -117,17 +111,6 @@ def test_bandcamp_uses_public_track_pages_and_validates_duration(
     assert len(tracks) == 1
     assert tracks[0].provider is Provider.BANDCAMP
     assert tracks[0].duration_seconds == 30
-
-
-def test_bandcamp_adapter_has_wall_clock_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    def timeout(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        assert kwargs["timeout"] == 4
-        assert kwargs["input"] == orjson.dumps({"query": "live set", "limit": 1})
-        raise subprocess.TimeoutExpired("bandcamp", 4)
-
-    monkeypatch.setattr("music_bot.providers.subprocess.run", timeout)
-    with pytest.raises(subprocess.TimeoutExpired):
-        BandcampAdapter().search("live set", 1)
 
 
 @pytest.mark.asyncio

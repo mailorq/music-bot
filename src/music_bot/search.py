@@ -8,7 +8,7 @@ from rapidfuzz import fuzz
 from music_bot.metrics import PROVIDER_LATENCY, PROVIDER_REQUESTS
 from music_bot.models import Provider, Track
 from music_bot.provider_gate import ProviderGate, ProviderUnavailable
-from music_bot.providers import SearchProvider
+from music_bot.providers import AsyncSearchProvider, SearchBackend
 
 logger = logging.getLogger(__name__)
 
@@ -20,10 +20,10 @@ class SearchBusyError(Exception):
 class SearchService:
     def __init__(
         self,
-        providers: Sequence[SearchProvider],
+        providers: Sequence[SearchBackend],
         timeout_seconds: float = 4.0,
         provider_parallelism: int = 4,
-        youtube_fallback: SearchProvider | None = None,
+        youtube_fallback: SearchBackend | None = None,
         admit: Callable[[Provider], Awaitable[bool]] | None = None,
         gate: ProviderGate | None = None,
     ) -> None:
@@ -31,13 +31,16 @@ class SearchService:
         self._timeout_seconds = timeout_seconds
         self._youtube_fallback = youtube_fallback
         self._admit = admit
-        self._running: set[asyncio.Task[list[Track]]] = set()
+        self._running: dict[asyncio.Task[list[Track]], bool] = {}
         self._gate = gate or ProviderGate(parallelism=provider_parallelism)
+        self._closing = False
 
     async def search(self, query: str, limit: int) -> list[Track]:
+        if self._closing:
+            raise SearchBusyError("search is shutting down")
         deadline = monotonic() + self._timeout_seconds
 
-        async def run(provider: SearchProvider) -> list[tuple[list[Track], bool]]:
+        async def run(provider: SearchBackend) -> list[tuple[list[Track], bool]]:
             result = await self._run_provider(provider, query, limit, deadline)
             tracks, ok = result
             batches = [result]
@@ -69,7 +72,7 @@ class SearchService:
         )[:limit]
 
     async def _run_provider(
-        self, provider: SearchProvider, query: str, limit: int, deadline: float
+        self, provider: SearchBackend, query: str, limit: int, deadline: float
     ) -> tuple[list[Track], bool]:
         started = monotonic()
         try:
@@ -82,7 +85,7 @@ class SearchService:
 
         if self._admit is not None:
             remaining = deadline - monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or self._closing:
                 self._gate.release(host)
                 PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
                 return [], False
@@ -104,16 +107,20 @@ class SearchService:
                 PROVIDER_REQUESTS.labels(provider.name.value, "limited").inc()
                 return [], False
 
-        if monotonic() >= deadline:
+        if monotonic() >= deadline or self._closing:
             self._gate.release(host)
             PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
             return [], False
 
-        task = asyncio.create_task(asyncio.to_thread(provider.search, query, limit))
-        self._running.add(task)
+        cancellable = isinstance(provider, AsyncSearchProvider)
+        if isinstance(provider, AsyncSearchProvider):
+            task = asyncio.create_task(provider.asearch(query, limit))
+        else:
+            task = asyncio.create_task(asyncio.to_thread(provider.search, query, limit))
+        self._running[task] = cancellable
 
         def release_slot(done: asyncio.Task[list[Track]]) -> None:
-            self._running.discard(done)
+            self._running.pop(done, None)
             self._gate.release(host)
             if not done.cancelled():
                 done.exception()
@@ -121,7 +128,8 @@ class SearchService:
         task.add_done_callback(release_slot)
         try:
             tracks = await asyncio.wait_for(
-                asyncio.shield(task), timeout=max(0.001, deadline - monotonic())
+                task if cancellable else asyncio.shield(task),
+                timeout=max(0.001, deadline - monotonic()),
             )
             self._gate.succeeded(provider.name)
             PROVIDER_REQUESTS.labels(provider.name.value, "ok").inc()
@@ -142,9 +150,15 @@ class SearchService:
         return [], False
 
     async def aclose(self) -> None:
+        self._closing = True
+        cancellable = [task for task, cancel in self._running.items() if cancel]
+        for task in cancellable:
+            task.cancel()
+        if cancellable:
+            await asyncio.gather(*cancellable, return_exceptions=True)
         if self._running:
-            await asyncio.wait(self._running, timeout=self._timeout_seconds + 5)
-        self._running = {task for task in self._running if not task.done()}
+            await asyncio.wait(set(self._running), timeout=self._timeout_seconds + 5)
+        self._running = {task: cancel for task, cancel in self._running.items() if not task.done()}
         if self._running:
             logger.warning("provider calls still running at shutdown")
             return

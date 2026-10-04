@@ -40,7 +40,7 @@ jobs:
         run: >-
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges
           --entrypoint python-guard music-bot:ci
-          -c "import sys, music_bot.direct_extract, music_bot.bandcamp_search, music_bot.youtube_search, music_bot.media_job; assert sys.prefix == '/app/.venv' and sys.prefix != sys.base_prefix"
+          -c "import asyncio, sys, music_bot.direct_extract, music_bot.bandcamp_search, music_bot.youtube_search, music_bot.media_job; from music_bot.processes import run_python; assert sys.prefix == '/app/.venv' and sys.prefix != sys.base_prefix; assert asyncio.run(run_python('music_bot.models', b'', timeout=3)) == b''"
       - run: >-
           docker run --rm --entrypoint sh music-bot:ci -ec
           'deno --version && python -c "import yt_dlp_ejs" &&

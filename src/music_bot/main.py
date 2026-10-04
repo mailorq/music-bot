@@ -44,7 +44,7 @@ from music_bot.models import Provider, SearchQuery, Track
 from music_bot.provider_gate import ProviderGate
 from music_bot.providers import (
     BandcampAdapter,
-    SearchProvider,
+    SearchBackend,
     SoundcloudProvider,
     SpotifyProvider,
     YoutubeMusicProvider,
@@ -107,7 +107,7 @@ class MusicBot:
         self._enqueue_slots = asyncio.Semaphore(8)
         self.provider_gate = ProviderGate()
 
-        providers: list[SearchProvider] = [
+        providers: list[SearchBackend] = [
             YoutubeMusicProvider(),
             iTunesSearchAdapter(),
             BandcampAdapter(),

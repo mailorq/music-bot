@@ -1,8 +1,8 @@
 import asyncio
 import logging
 import re
+import subprocess
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -11,7 +11,7 @@ import orjson
 from pydantic import BaseModel, ConfigDict, Field
 
 from music_bot.models import DirectTrackUrl, Provider, Track
-from music_bot.processes import python_child
+from music_bot.processes import run_python
 from music_bot.provider_gate import ProviderGate, ProviderUnavailable
 from music_bot.providers import SoundcloudProvider, SpotifyProvider
 
@@ -58,9 +58,12 @@ class DirectResolver:
         self._slots = asyncio.Semaphore(parallelism)
         self._gate = gate or ProviderGate()
         self._admit = admit
-        self._running: set[asyncio.Task[Track]] = set()
+        self._running: dict[asyncio.Task[Track], bool] = {}
+        self._closing = False
 
     async def resolve(self, direct: DirectTrackUrl) -> Track:
+        if self._closing:
+            raise DirectMetadataBusy("direct metadata is shutting down")
         try:
             await asyncio.wait_for(self._slots.acquire(), timeout=0.05)
         except TimeoutError as error:
@@ -74,20 +77,25 @@ class DirectResolver:
             self._slots.release()
             raise
         try:
+            if self._closing:
+                raise DirectMetadataBusy("direct metadata is shutting down")
             if self._admit is not None and not await asyncio.wait_for(
                 self._admit(direct.provider), timeout=1.1
             ):
                 raise DirectMetadataBusy("provider quota is exhausted")
+            if self._closing:
+                raise DirectMetadataBusy("direct metadata is shutting down")
         except BaseException:
             self._gate.release(host)
             self._slots.release()
             raise
 
         task = asyncio.create_task(self._resolve(direct))
-        self._running.add(task)
+        cancellable = direct.provider not in {Provider.SPOTIFY, Provider.SOUNDCLOUD}
+        self._running[task] = cancellable
 
         def release(done: asyncio.Task[Track]) -> None:
-            self._running.discard(done)
+            self._running.pop(done, None)
             self._gate.release(host)
             self._slots.release()
             if not done.cancelled():
@@ -95,7 +103,7 @@ class DirectResolver:
 
         task.add_done_callback(release)
         try:
-            track = await asyncio.wait_for(asyncio.shield(task), timeout=9)
+            track = await asyncio.wait_for(task if cancellable else asyncio.shield(task), timeout=9)
             self._gate.succeeded(direct.provider)
             return track
         except TimeoutError as error:
@@ -176,23 +184,14 @@ class DirectResolver:
 
     @staticmethod
     async def _extract(direct: DirectTrackUrl) -> Track:
-        process = await asyncio.create_subprocess_exec(
-            *python_child("music_bot.direct_extract"),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
         try:
-            output, _ = await asyncio.wait_for(
-                process.communicate(orjson.dumps(direct.model_dump(mode="json"))), timeout=8
+            output = await run_python(
+                "music_bot.direct_extract",
+                orjson.dumps(direct.model_dump(mode="json")),
+                timeout=8,
             )
-        finally:
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
-            await process.wait()
-        if process.returncode != 0 or len(output) > 64 * 1024:
-            raise DirectMetadataInvalid("track metadata extraction failed")
+        except (subprocess.CalledProcessError, ValueError) as error:
+            raise DirectMetadataInvalid("track metadata extraction failed") from error
         track = Track.model_validate_json(output)
         if (
             not track.direct
@@ -204,8 +203,14 @@ class DirectResolver:
         return track
 
     async def aclose(self) -> None:
+        self._closing = True
+        cancellable = [task for task, cancel in self._running.items() if cancel]
+        for task in cancellable:
+            task.cancel()
+        if cancellable:
+            await asyncio.gather(*cancellable, return_exceptions=True)
         if self._running:
-            await asyncio.wait(self._running, timeout=9)
+            await asyncio.wait(set(self._running), timeout=9)
         if self._running:
             logger.warning("direct metadata calls still running at shutdown")
             return
