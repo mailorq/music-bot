@@ -7,8 +7,8 @@
   },
   "local_tests": {
     "windows_non_integration_passed": 247,
-    "windows_linux_only_skipped": 2,
-    "linux_logging_passed": 13,
+    "windows_linux_only_skipped": 3,
+    "linux_logging_passed": 14,
     "ruff": "passed",
     "mypy_strict": "passed"
   },
@@ -33,6 +33,10 @@
     "inspect_ping_workers": 2,
     "control_and_event_queues_exclusive": true,
     "shared_work_queues_durable": true
+  },
+  "full_stderr_pipe": {
+    "baseline_exit": "supervisor timeout after 4 seconds",
+    "private_descriptor_exit_code": 0
   },
   "scope": "targeted concurrency and short runtime checks; no sustained capacity, durable logging or full production readiness claim"
 }

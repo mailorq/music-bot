@@ -196,6 +196,38 @@ def test_blocked_writer_cannot_hang_interpreter_exit(tmp_path: Path) -> None:
     assert result.stderr == ""
 
 
+@pytest.mark.skipif(os.name != "posix", reason="requires posix pipe control")
+def test_full_stderr_pipe_cannot_hang_interpreter_exit(tmp_path: Path) -> None:
+    script = tmp_path / "pipe_exit.py"
+    script.write_text(
+        "import logging,os,threading,time\n"
+        "from music_bot import logging_config as c\n"
+        "from music_bot.logging_config import configure_logging,shutdown_logging\n"
+        "read_fd,write_fd=os.pipe()\n"
+        "os.dup2(write_fd,2); os.close(write_fd)\n"
+        "os.set_blocking(2,False)\n"
+        "try:\n"
+        " while True: os.write(2,b'x'*65536)\n"
+        "except BlockingIOError: pass\n"
+        "os.set_blocking(2,True)\n"
+        "entered=threading.Event()\n"
+        "class Output(c._StreamOutput):\n"
+        " def emit(self,record): entered.set(); super().emit(record)\n"
+        "c._StreamOutput=Output\n"
+        "configure_logging('')\n"
+        "logging.warning('full pipe')\n"
+        "assert entered.wait(1)\n"
+        "time.sleep(.05)\n"
+        "assert not shutdown_logging(timeout=.01)\n"
+        "print('exit reached')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, timeout=5, check=True
+    )
+    assert result.stdout.strip() == "exit reached"
+    assert result.stderr == ""
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="requires linux fork")
 def test_child_does_not_unlock_inherited_parent_rotation_lock(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -110,6 +110,8 @@ The application sends redacted snapshots to a process-local queue of 1024 record
 
 Concurrent file rotation retains its interprocess lock inside the writer. Celery setup routes task and multiprocessing errors to the queue; each child constructs fresh state after fork and retains inherited sinks without flushing or unlocking them. Graceful shutdown closes admission and waits up to two seconds for the writer. A stalled writer prevents reconfiguration; process exit can lose undrained records. Logs are best effort. Alloy tails bot, worker, dispatcher and Beat files into Loki. Docker rotates container logs at 10 MiB with three files. Loki retention is seven days. Prometheus also collects request outcomes, cache status, provider latency, active provider calls and circuit state. Track titles and raw queries are not logged.
 
+Production stderr output uses its own duplicated descriptor and buffer. A full stderr pipe cannot lock the global `sys.stderr` buffer during interpreter finalization. Only the owning writer closes that duplicate; injected capture streams retain caller ownership. Linux regression tests fill the real pipe and verify bounded process exit.
+
 ## Background tasks
 
 | Task | Queue | Trigger |

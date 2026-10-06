@@ -1,8 +1,10 @@
 import atexit
+import io
 import logging
 import os
 import queue
 import re
+import sys
 import threading
 from datetime import UTC, datetime
 from logging.handlers import QueueHandler, QueueListener
@@ -148,6 +150,32 @@ class _ListenerOutput(logging.Handler):
 
 class _StreamOutput(_ListenerOutput, logging.StreamHandler[TextIO]):
     sink_name = "stderr"
+
+    def __init__(self, stream: TextIO | None = None) -> None:
+        self.owns_stream = False
+        if stream is None:
+            stream = sys.stderr
+            try:
+                descriptor = stream.fileno()
+            except AttributeError, io.UnsupportedOperation:
+                pass
+            else:
+                # a stuck writer must not hold the global stderr buffer during finalization
+                stream = os.fdopen(os.dup(descriptor), "w", buffering=1, encoding="utf-8")
+                self.owns_stream = True
+        try:
+            super().__init__(stream)
+        except BaseException:
+            if self.owns_stream and stream is not None:
+                stream.close()
+            raise
+
+    def close(self) -> None:
+        try:
+            if self.owns_stream and self._owns_output():
+                self.stream.close()
+        finally:
+            super().close()
 
 
 class _FileOutput(_ListenerOutput, ConcurrentRotatingFileHandler):
