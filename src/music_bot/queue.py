@@ -32,5 +32,7 @@ def create_celery(broker_url: str) -> Celery:
             ),
         ),
         worker_hijack_root_logger=False,
+        control_queue_exclusive=True,
+        event_queue_exclusive=True,
     )
     return app
