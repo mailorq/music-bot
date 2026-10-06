@@ -106,7 +106,9 @@ Spotify and Apple links resolve metadata first; the worker searches for a matchi
 
 A normalized query is cached for 60 seconds; an empty successful result for 15 seconds. A Redis fill key in the `noeviction` rate instance coalesces concurrent misses, with a bounded wait by followers. Its TTL is at least 15 seconds and exceeds the configured search deadline by ten seconds to cover surrounding Redis calls. Search data resides in the evictable cache instance. Provider failures return a busy result when no provider succeeds. The global cache-miss quota bounds upstream traffic across replicas. Cache/session eviction affects availability, not callback ownership.
 
-The application emits redacted JSON to stderr and stable per-service files, 10 MiB with three backups. Concurrent file rotation uses an interprocess lock; Celery children reopen the handler after fork. Alloy tails bot, worker, dispatcher and Beat files into Loki. Docker rotates container logs at 10 MiB with three files. Loki retention is seven days. Prometheus collects request outcomes, cache status, provider latency, active provider calls and circuit state. Track titles and raw queries are not logged.
+The application sends redacted snapshots to a process-local queue of 1024 records. A QueueListener thread writes JSON to stderr and UTF-8 service files, 10 MiB with three backups. Messages are capped at 4096 characters and permitted extra fields at 128; traceback objects and unrelated payloads are not retained. Enqueue never waits for output. Queue overflow drops the new record and increments local accounting; the listener reports losses after output resumes. Sink/format errors do not print an unsanitized fallback. Bot/parent Prometheus counters expose `music_log_records_dropped_total` and `music_log_sink_errors_total`; prefork children use local accounting and overflow notices because inherited metric mutexes are unsafe.
+
+Concurrent file rotation retains its interprocess lock inside the writer. Celery setup routes task and multiprocessing errors to the queue; each child constructs fresh state after fork and retains inherited sinks without flushing or unlocking them. Graceful shutdown closes admission and waits up to two seconds for the writer. A stalled writer prevents reconfiguration; process exit can lose undrained records. Logs are best effort. Alloy tails bot, worker, dispatcher and Beat files into Loki. Docker rotates container logs at 10 MiB with three files. Loki retention is seven days. Prometheus also collects request outcomes, cache status, provider latency, active provider calls and circuit state. Track titles and raw queries are not logged.
 
 ## Background tasks
 
@@ -139,7 +141,8 @@ The dispatch row is marked with a new deadline before publishing. A confirmed pu
 | `db.py`, `worker.py` | A delayed broker message can ignore a Telegram retry deadline | Separate `available_at` from the dispatch lease; the worker checks it under a row lock | One more state field and migration |
 | `worker.py`, RabbitMQ | Slow media tasks can block periodic dispatch messages | A dedicated `music-control` queue and one dispatcher worker feed the bounded media queue | One more container process and queue |
 | `db.py`, `worker.py` | Terminal jobs retain user IDs and metadata indefinitely | Purge `sent` and `failed` rows older than seven days in indexed batches at a rate above admission capacity | Old job status is unavailable after retention; cleanup can lag during a database outage |
-| `logging_config.py`, Alloy | Container recreation leaves files with new names and prefork workers rotate concurrently | Stable service filenames, interprocess rotation and Alloy file targets | Shared file locking adds I/O to log writes |
+| `logging_config.py`, Alloy | Output I/O and rotation locks can block event loop handlers; prefork inherits a queue without its writer | Bounded process-local queue, writer-owned sinks, fresh child state and stable Alloy file targets | Overflow drops new records; a stuck sink stops output and a two-second drain can leave an undelivered tail |
+| `queue.py` - Celery control/events | RabbitMQ 4.3 rejects default transient non-exclusive queues, causing worker reconnect loops | Require Celery 5.6 and use exclusive pidbox/reply/event queues; retain durable shared work queues | Temporary management queues belong to one connection and require unique worker hostnames |
 | `db.py`, `state.py`, `main.py` | Parallel callbacks can bypass capacity, debit quota twice or update stale attempts | PostgreSQL advisory admission lock, row locks and attempt fencing; Redis Lua request-key reservation and HMAC message token | Download admission serializes at the database; a quota reservation on an ambiguous database outcome is retained |
 | `state.py`, `main.py` | Cache expiry can fan out identical provider calls | Fill key on noeviction Redis, short negative cache and global upstream quota | A follower can receive busy when the leader fails or the wait expires |
 | `main.py`, Redis | A missing limiter can turn failure into unlimited work | Search, callback and download admission fail closed; the data cache may evict entries | Redis outages interrupt user actions until recovery |
@@ -185,7 +188,7 @@ Celery, Beat and RabbitMQ are operationally expensive for two media slots, but t
 |   +-- processes.py        guarded python child command
 |   +-- download.py         yt-dlp, ffmpeg and artwork handling
 |   +-- queue.py            rabbitmq queue configuration
-|   +-- logging_config.py   redaction and concurrent log rotation
+|   +-- logging_config.py   bounded queue, redaction and concurrent log rotation
 +-- migrations/             alembic schema changes
 +-- tests/                  unit and service integration tests
 +-- loadtest/               synthetic providers, telegram stub, locust and opt-in live checks
@@ -232,6 +235,8 @@ uv run pytest -q -m "not integration"
 ```
 
 Integration tests require PostgreSQL, Redis and RabbitMQ with the `TEST_DATABASE_URL`, `TEST_DATABASE_SYNC_URL`, `TEST_REDIS_URL` and `TEST_RABBITMQ_URL` variables. Run `uv run alembic upgrade head`, then `uv run pytest -q -m integration`. CI runs both suites, an offline migration check, Compose and Alloy configuration validation, image import, real ffmpeg MP3 and parent-death smoke tests for codec and Python children, plus a worker/dispatcher/Beat Compose runtime smoke test. Live provider requests and a real Telegram token are not part of CI.
+
+Logging tests cover full queues, stuck/erroring sinks, interpreter exit, redaction before truncation and Celery routing. Linux tests fork while holding the parent's rotation and metric locks; these cases are skipped on Windows. The Compose gate delivers a real maintenance task to the prefork worker and validates JSON files for all three services. Container startup alone does not prove task consumption. `uv run python loadtest/logging_probe.py` compares event-loop lag for ten records with a synthetic 20 ms sink delay; it does not measure production throughput.
 
 CI also imports the extractor and media modules through `python-guard` in a non-root read-only container and asserts the virtualenv prefix. Importing only stdlib modules cannot detect a lost virtualenv.
 
