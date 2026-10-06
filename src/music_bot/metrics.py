@@ -25,6 +25,10 @@ CALLBACK_REQUESTS = Counter(
 )
 DOWNLOAD_ENQUEUE = Counter("music_download_enqueue_total", "download enqueue attempts", ["outcome"])
 DIRECT_REQUESTS = Counter("music_direct_requests_total", "direct url requests", ["outcome"])
+LOG_DROPPED = Counter(
+    "music_log_records_dropped_total", "records discarded before output", ["reason"]
+)
+LOG_SINK_ERRORS = Counter("music_log_sink_errors_total", "output handler failures", ["sink"])
 
 
 def start_metrics(port: int) -> None:

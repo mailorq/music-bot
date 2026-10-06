@@ -30,7 +30,7 @@ from music_bot.db import (
     get_download_status,
 )
 from music_bot.direct import DirectMetadataBusy, DirectMetadataInvalid, DirectResolver
-from music_bot.logging_config import configure_logging
+from music_bot.logging_config import configure_logging, shutdown_logging
 from music_bot.metrics import (
     CALLBACK_REQUESTS,
     DIRECT_REQUESTS,
@@ -558,12 +558,15 @@ class MusicBot:
 def run() -> None:
     settings = Settings()
     configure_logging(settings.bot_token.get_secret_value())
-    start_metrics(settings.metrics_port)
-    app = MusicBot(settings)
-    if settings.webhook_base_url is not None:
-        app.run_webhook()
-    else:
-        asyncio.run(app.run_polling())
+    try:
+        start_metrics(settings.metrics_port)
+        app = MusicBot(settings)
+        if settings.webhook_base_url is not None:
+            app.run_webhook()
+        else:
+            asyncio.run(app.run_polling())
+    finally:
+        shutdown_logging()
 
 
 if __name__ == "__main__":

@@ -9,7 +9,13 @@ from tempfile import TemporaryDirectory, gettempdir
 
 import httpx
 import orjson
-from celery.signals import worker_process_init
+from celery.signals import (
+    setup_logging,
+    worker_process_init,
+    worker_process_shutdown,
+    worker_shutdown,
+)
+from celery.utils.log import get_multiprocessing_logger
 from kombu.exceptions import OperationalError
 from pydantic import BaseModel, ValidationError
 
@@ -23,7 +29,7 @@ from music_bot.db import (
     purge_terminal_downloads,
     retry_dispatch,
 )
-from music_bot.logging_config import configure_logging
+from music_bot.logging_config import configure_logging, shutdown_logging
 from music_bot.models import Track
 from music_bot.processes import python_child
 from music_bot.queue import create_celery
@@ -36,8 +42,18 @@ configure_logging(settings.bot_token.get_secret_value() if settings.bot_token el
 
 
 def _configure_child_logging(**_: object) -> None:
-    configure_logging(settings.bot_token.get_secret_value() if settings.bot_token else "")
+    _configure_worker_logging()
     _cleanup_orphaned_downloads()
+
+
+def _configure_worker_logging(**_: object) -> None:
+    process_logger = get_multiprocessing_logger()
+    configure_logging(settings.bot_token.get_secret_value() if settings.bot_token else "")
+    process_logger.setLevel(logging.ERROR)
+
+
+def _shutdown_worker_logging(**_: object) -> None:
+    shutdown_logging()
 
 
 def _cleanup_orphaned_downloads() -> None:
@@ -60,6 +76,9 @@ def _cleanup_orphaned_downloads() -> None:
 
 
 worker_process_init.connect(_configure_child_logging, weak=False)
+setup_logging.connect(_configure_worker_logging, weak=False)
+worker_process_shutdown.connect(_shutdown_worker_logging, weak=False)
+worker_shutdown.connect(_shutdown_worker_logging, weak=False)
 celery_app = create_celery(settings.rabbitmq_url)
 celery_app.conf.beat_schedule = {
     "dispatch-downloads": {

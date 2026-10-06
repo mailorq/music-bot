@@ -2,6 +2,7 @@ import importlib
 import logging
 import multiprocessing
 import time
+from collections.abc import Iterator
 from multiprocessing.synchronize import Event
 from pathlib import Path
 
@@ -9,8 +10,14 @@ import httpx
 import pytest
 from concurrent_log_handler import ConcurrentRotatingFileHandler
 
-from music_bot.logging_config import configure_logging
+from music_bot.logging_config import configure_logging, shutdown_logging
 from music_bot.models import Provider, Track
+
+
+@pytest.fixture(autouse=True)
+def close_log_writer() -> Iterator[None]:
+    yield
+    assert shutdown_logging()
 
 
 def _write_concurrent_logs(path: str, label: str, gate: Event) -> None:
@@ -91,6 +98,7 @@ def test_telegram_token_is_absent_from_audio_and_failure_logs(
     assert worker._send_audio(42, track, path) == "file-id"
     worker._notify_failure(42)
     logging.getLogger("test").warning("secret seen: %s", token)
+    assert shutdown_logging()
 
     output = capsys.readouterr()
     assert token not in output.out + output.err
@@ -107,11 +115,13 @@ def test_application_file_log_is_bounded_and_redacted(
     logging.getLogger("test").warning("value=%s", "secret-token")
     monkeypatch.setenv("HOSTNAME", "second")
     configure_logging("secret-token", log_directory=tmp_path)
-    logging.getLogger("test").warning("another value")
+    logging.getLogger("test").warning("another value 日本語")
+    assert shutdown_logging()
 
-    data = (tmp_path / "bot.log").read_text()
+    data = (tmp_path / "bot.log").read_text(encoding="utf-8")
     assert "secret-token" not in data
     assert "[redacted]" in data
+    assert "日本語" in data
     assert sorted(path.name for path in tmp_path.iterdir()) == [".__bot.lock", "bot.log"]
     monkeypatch.delenv("LOG_SERVICE")
     configure_logging("")
