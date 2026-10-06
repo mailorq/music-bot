@@ -18,7 +18,7 @@ def run() -> None:
             time.sleep(0.1)
             continue
         if not records or (
-            service == "worker"
+            service in {"worker", "dispatcher"}
             and not any(record["logger"] == "celery.app.trace" for record in records)
         ):
             time.sleep(0.1)

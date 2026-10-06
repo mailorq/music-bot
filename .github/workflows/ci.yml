@@ -120,6 +120,7 @@ jobs:
           for service in worker dispatcher beat; do
             docker compose exec -T "$service" python - < loadtest/logging_smoke.py
           done
+          docker compose exec -T worker python -c "from music_bot.worker import celery_app; replies=celery_app.control.inspect(timeout=2).ping(); assert replies and len(replies)==2"
       - name: stop compose smoke
         if: always()
         env:
