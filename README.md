@@ -202,9 +202,12 @@ Celery, Beat and RabbitMQ are operationally expensive for two media slots, but t
 +-- Dockerfile
 +-- compose.yaml
 +-- compose.loadtest.yaml
++-- compose.ci.yaml
++-- compose.integration.yaml
 +-- pyproject.toml
 +-- uv.lock
 +-- .github/workflows/ci.yml
++-- .github/actions/prepare-docker/
 +-- .env.example
 ```
 
@@ -239,6 +242,8 @@ uv run pytest -q -m "not integration"
 ```
 
 Integration tests require PostgreSQL, Redis and RabbitMQ with the `TEST_DATABASE_URL`, `TEST_DATABASE_SYNC_URL`, `TEST_REDIS_URL` and `TEST_RABBITMQ_URL` variables. Run `uv run alembic upgrade head`, then `uv run pytest -q -m integration`. CI runs both suites, an offline migration check, Compose and Alloy configuration validation, image import, real ffmpeg MP3 and parent-death smoke tests for codec and Python children, plus a worker/dispatcher/Beat Compose runtime smoke test. Live provider requests and a real Telegram token are not part of CI.
+
+CI uses Ubuntu 24.04 and prepares Docker before starting test services. Public pulls use a fresh Docker client config for each job. The runner keeps its existing daemon settings and adds the [official Google Docker Hub cache](https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images). Upstream image pulls have three attempts with a 120-second timeout each and a ten-minute preparation limit; test failures fail the job. Cache misses fall back to Docker Hub, and cached tags are not guaranteed to remain available. Quality and load jobs each build one app image, then `compose.ci.yaml` selects it for all app services and the Telegram stub. Host integration tests add `compose.integration.yaml`, which enables a normal bridge and binds PostgreSQL 25432, Redis 26379, and RabbitMQ 25672 to `127.0.0.1`. A TCP gate checks those ports before migration. Quality and load tests retain the internal backend network without datastore host ports. All jobs clean up their isolated Compose project.
 
 Logging tests cover full queues, stuck/erroring sinks, interpreter exit, redaction before truncation and Celery routing. Linux tests fork while holding the parent's rotation and metric locks; these cases are skipped on Windows. The Compose gate delivers a real maintenance task to the prefork worker and validates JSON files for all three services. Container startup alone does not prove task consumption. `uv run python loadtest/logging_probe.py` compares event-loop lag for ten records with a synthetic 20 ms sink delay; it does not measure production throughput.
 

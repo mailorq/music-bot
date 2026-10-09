@@ -1,6 +1,6 @@
 # release scope and acceptance
 
-This document defines the first release boundary and the evidence required before calling the project production-ready. It reflects repository revision `e91e65e` on `dev`.
+This document defines the first release boundary and the evidence required before calling the project production-ready. It reflects verified repository revision `249b519` on `dev`.
 
 ## Product contract
 
@@ -33,9 +33,11 @@ The documented 15,000 RPS figure is an architectural ceiling only. It is not a r
 | Telegram delivery | Success, retryable rejection, permanent rejection, and uncertain send outcomes are visible and follow the documented no-blind-retry policy | Delivery is at least once; `sendAudio` and the PostgreSQL commit are not atomic | Known system boundary; operational acceptance remains open |
 | Capacity envelope | A repeatable load report records latency, errors, queue wait, memory, CPU, pools, and backlog for the declared release profile | CI exercises a 10-user synthetic Locust path; it does not establish sustained production capacity or 15,000 RPS | Open measurement task |
 | Operations | Backup restore, migration/rollback, secret handling, alerts, and service recovery are demonstrated on the release topology | Compose hardening and monitoring configuration exist; no production restore drill is recorded in the current evidence | Open release task |
-| CI and packaging | Quality, integration, and load-test jobs pass; Compose validates with disposable test credentials; image and guarded process checks pass | GitHub Actions run `37545369472` completed successfully for `e91e65e`; local `docker compose config --quiet` passed with dummy CI values | Passing at recorded revision |
+| CI and packaging | Quality, integration, and load-test jobs pass; Compose validates with disposable test credentials; image and guarded process checks pass | [Required CI run](https://github.com/mailorq/music-bot/actions/runs/37996720776) passed all three jobs for `249b519`, including actual host TCP access, migrations, integration tests, worker task completion and containerized load checks | Passing at verified revision |
 
 The CI gate passes when all required jobs complete successfully. An external image-registry error, skipped provider credentials, or a running container without task-consumption evidence leaves the corresponding gate open.
+
+Scope definition is complete: supported flows, the deployment boundary, open release gates, and verification procedures are recorded. Production acceptance remains open for provider lifetime, credentialed integrations, delivery operations, sustained capacity, and recovery drills.
 
 ## Remaining work order
 
