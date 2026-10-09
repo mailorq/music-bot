@@ -4,12 +4,6 @@ x-ci-app: &ci-app
   build: !reset null
 
 services:
-  postgres:
-    ports: ["127.0.0.1:25432:5432"]
-  redis-rate:
-    ports: ["127.0.0.1:26379:6379"]
-  rabbitmq:
-    ports: ["127.0.0.1:25672:5672"]
   migrate:
     <<: *ci-app
   bot:

@@ -167,7 +167,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      COMPOSE_FILE: compose.yaml:compose.ci.yaml
+      COMPOSE_FILE: compose.yaml:compose.ci.yaml:compose.integration.yaml
       DATABASE_SYNC_URL: postgresql+psycopg://music:test-postgres@127.0.0.1:25432/music
       TEST_DATABASE_URL: postgresql+asyncpg://music:test-postgres@127.0.0.1:25432/music
       TEST_DATABASE_SYNC_URL: postgresql+psycopg://music:test-postgres@127.0.0.1:25432/music
@@ -188,6 +188,17 @@ jobs:
             rabbitmq:4-management-alpine
       - name: start integration services
         run: docker compose up --no-build --pull never --wait --wait-timeout 120 postgres redis-rate rabbitmq
+      - name: verify host datastore ports
+        run: |
+          docker compose ps
+          python3 - <<'PY'
+          import socket
+
+          for port in (25432, 26379, 25672):
+              with socket.create_connection(('127.0.0.1', port), timeout=2):
+                  pass
+          print('host datastore ports reachable')
+          PY
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
         with:
           version: "0.12.18"
