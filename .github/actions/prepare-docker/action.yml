@@ -17,6 +17,10 @@ runs:
           echo 'docker preparation requires a github-hosted linux runner' >&2
           exit 1
         fi
+        export DOCKER_CONFIG
+        DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/music-bot-docker.XXXXXX")
+        printf '{"auths":{}}\n' > "$DOCKER_CONFIG/config.json"
+        printf 'DOCKER_CONFIG=%s\n' "$DOCKER_CONFIG" >> "$GITHUB_ENV"
         sudo python3 - <<'PY'
         import json
         from pathlib import Path
@@ -51,6 +55,8 @@ runs:
             fi
             if [[ "$attempt" == 3 ]]; then
               echo "image pull failed after three attempts: $image" >&2
+              sudo journalctl -u docker --no-pager -n 50 || true
+              curl --head --fail --silent --show-error --connect-timeout 5 --max-time 15 https://mirror.gcr.io/v2/ || true
               exit 1
             fi
             echo "retrying image pull: $image (attempt $attempt)" >&2
