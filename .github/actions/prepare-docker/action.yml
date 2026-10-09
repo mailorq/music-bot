@@ -1,0 +1,59 @@
+name: prepare docker images
+description: configure the hosted runner cache and pull required images with bounded retries
+inputs:
+  images:
+    description: upstream image references, one per line
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: configure docker hub cache
+      shell: bash
+      env:
+        CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      run: |
+        set -euo pipefail
+        if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_OS:-}" != Linux || "$CI_RUNNER_ENVIRONMENT" != github-hosted ]]; then
+          echo 'docker preparation requires a github-hosted linux runner' >&2
+          exit 1
+        fi
+        sudo python3 - <<'PY'
+        import json
+        from pathlib import Path
+
+        path = Path('/etc/docker/daemon.json')
+        config = json.loads(path.read_text()) if path.exists() else {}
+        mirrors = config.get('registry-mirrors', [])
+        if not isinstance(mirrors, list):
+            raise ValueError('invalid registry-mirrors configuration')
+        cache = 'https://mirror.gcr.io'
+        config['registry-mirrors'] = [cache, *[value for value in mirrors if value != cache]]
+        path.write_text(json.dumps(config, indent=2) + '\n')
+        PY
+        sudo dockerd --validate --config-file /etc/docker/daemon.json
+        timeout --kill-after=10s 60s sudo systemctl restart docker
+        timeout 30s docker info --format '{{json .RegistryConfig.Mirrors}}' |
+          python3 -c 'import json,sys; assert any(value.rstrip("/") == "https://mirror.gcr.io" for value in json.load(sys.stdin))'
+        docker buildx use default
+        docker version
+        docker compose version
+    - name: pull upstream images
+      shell: bash
+      env:
+        CI_IMAGES: ${{ inputs.images }}
+      run: |
+        set -euo pipefail
+        while IFS= read -r image; do
+          [[ -z "$image" ]] && continue
+          for attempt in 1 2 3; do
+            if timeout --kill-after=10s 120s docker pull "$image"; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              echo "image pull failed after three attempts: $image" >&2
+              exit 1
+            fi
+            echo "retrying image pull: $image (attempt $attempt)" >&2
+            sleep "$((attempt * 5))"
+          done
+        done <<< "$CI_IMAGES"

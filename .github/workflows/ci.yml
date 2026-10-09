@@ -9,9 +9,25 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BOT_TOKEN: 123456:testtoken
+  POSTGRES_PASSWORD: test-postgres
+  RABBITMQ_PASSWORD: test-rabbit
+  REDIS_RATE_PASSWORD: test-rate
+  REDIS_CACHE_PASSWORD: test-cache
+  GRAFANA_ADMIN_PASSWORD: test-grafana
+  COMPOSE_PROJECT_NAME: music-bot-ci-${{ github.run_id }}-${{ github.run_attempt }}
+
 jobs:
   quality:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      COMPOSE_FILE: compose.yaml:compose.ci.yaml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -33,7 +49,19 @@ jobs:
           REDIS_CACHE_PASSWORD=test-cache GRAFANA_ADMIN_PASSWORD=test-grafana
           docker compose config --quiet
       - run: python -m json.tool observability/grafana/music-bot.json > /dev/null
-      - run: docker run --rm -v "$PWD/observability/alloy.alloy:/etc/alloy/config.alloy:ro" grafana/alloy:v1.19.1 validate /etc/alloy/config.alloy
+      - name: prepare docker images
+        timeout-minutes: 10
+        uses: ./.github/actions/prepare-docker
+        with:
+          images: |
+            python:3.14-slim
+            denoland/deno:bin-2.9.7
+            ghcr.io/astral-sh/uv:0.12.18
+            grafana/alloy:v1.19.1
+            postgres:18-alpine
+            redis:8-alpine
+            rabbitmq:4-management-alpine
+      - run: docker run --pull=never --rm -v "$PWD/observability/alloy.alloy:/etc/alloy/config.alloy:ro" grafana/alloy:v1.19.1 validate /etc/alloy/config.alloy
       - run: docker build --tag music-bot:ci .
       - run: docker run --rm --entrypoint python -e BOT_TOKEN=123456:testtoken music-bot:ci -c "import music_bot.main; import music_bot.worker"
       - name: guarded python import smoke
@@ -112,7 +140,7 @@ jobs:
           REDIS_CACHE_PASSWORD: test-cache
           GRAFANA_ADMIN_PASSWORD: test-grafana
         run: |
-          docker compose up --build -d worker dispatcher beat redis-rate redis-cache
+          docker compose up --no-build --pull never --wait --wait-timeout 120 worker dispatcher beat redis-rate redis-cache
           docker compose exec -T worker sh -ec 'test "$(id -u)" = 10001 && test -w /tmp && test -w /var/log/music-bot && test ! -e /var/run/docker.sock'
           docker compose exec -T dispatcher sh -ec 'test "$(id -u)" = 10001 && test -w /tmp'
           docker compose exec -T beat sh -ec 'test "$(id -u)" = 10001 && test -w /tmp'
@@ -121,6 +149,9 @@ jobs:
             docker compose exec -T "$service" python - < loadtest/logging_smoke.py
           done
           docker compose exec -T worker python -c "from music_bot.worker import celery_app; replies=celery_app.control.inspect(timeout=2).ping(); assert replies and len(replies)==2"
+      - name: runtime failure logs
+        if: failure()
+        run: docker compose logs --no-color --tail=100 worker dispatcher beat migrate postgres rabbitmq
       - name: stop compose smoke
         if: always()
         env:
@@ -133,54 +164,30 @@ jobs:
         run: docker compose down --volumes --remove-orphans
 
   integration:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_DB: music
-          POSTGRES_USER: music
-          POSTGRES_PASSWORD: music
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U music -d music"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-      redis:
-        image: redis:8-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-      rabbitmq:
-        image: rabbitmq:4-alpine
-        env:
-          RABBITMQ_DEFAULT_USER: music
-          RABBITMQ_DEFAULT_PASS: music
-        ports:
-          - 5672:5672
-        options: >-
-          --health-cmd "rabbitmq-diagnostics -q ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
-      BOT_TOKEN: 123456:testtoken
-      DATABASE_SYNC_URL: postgresql+psycopg://music:music@localhost:5432/music
-      TEST_DATABASE_URL: postgresql+asyncpg://music:music@localhost:5432/music
-      TEST_DATABASE_SYNC_URL: postgresql+psycopg://music:music@localhost:5432/music
-      TEST_REDIS_URL: redis://localhost:6379/15
-      RABBITMQ_URL: amqp://music:music@localhost:5672//
-      TEST_RABBITMQ_URL: amqp://music:music@localhost:5672//
+      COMPOSE_FILE: compose.yaml:compose.ci.yaml
+      DATABASE_SYNC_URL: postgresql+psycopg://music:test-postgres@127.0.0.1:25432/music
+      TEST_DATABASE_URL: postgresql+asyncpg://music:test-postgres@127.0.0.1:25432/music
+      TEST_DATABASE_SYNC_URL: postgresql+psycopg://music:test-postgres@127.0.0.1:25432/music
+      TEST_REDIS_URL: redis://:test-rate@127.0.0.1:26379/15
+      RABBITMQ_URL: amqp://music:test-rabbit@127.0.0.1:25672//
+      TEST_RABBITMQ_URL: amqp://music:test-rabbit@127.0.0.1:25672//
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: prepare docker images
+        timeout-minutes: 10
+        uses: ./.github/actions/prepare-docker
+        with:
+          images: |
+            postgres:18-alpine
+            redis:8-alpine
+            rabbitmq:4-management-alpine
+      - name: start integration services
+        run: docker compose up --no-build --pull never --wait --wait-timeout 120 postgres redis-rate rabbitmq
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
         with:
           version: "0.12.18"
@@ -189,11 +196,18 @@ jobs:
       - run: uv sync --locked --extra dev
       - run: uv run alembic upgrade head
       - run: uv run pytest -q -m integration
+      - name: integration failure logs
+        if: failure()
+        run: docker compose logs --no-color --tail=100 postgres redis-rate rabbitmq
+      - name: stop integration services
+        if: always()
+        run: docker compose down --volumes --remove-orphans
 
   loadtest:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
+      COMPOSE_FILE: compose.yaml:compose.loadtest.yaml:compose.ci.yaml
       BOT_TOKEN: 123456:testtoken
       POSTGRES_PASSWORD: test-postgres
       RABBITMQ_PASSWORD: test-rabbit
@@ -207,29 +221,42 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: prepare docker images
+        timeout-minutes: 10
+        uses: ./.github/actions/prepare-docker
+        with:
+          images: |
+            python:3.14-slim
+            denoland/deno:bin-2.9.7
+            ghcr.io/astral-sh/uv:0.12.18
+            postgres:18-alpine
+            redis:8-alpine
+            rabbitmq:4-management-alpine
+            locustio/locust:2.46.5
       - run: |
-          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest config --quiet
-          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest config --format json | python3 -c 'import json,sys; assert "outbound" not in json.load(sys.stdin)["services"]["bot"]["networks"]'
+          docker compose --profile loadtest config --quiet
+          docker compose --profile loadtest config --format json | python3 -c 'import json,sys; assert "outbound" not in json.load(sys.stdin)["services"]["bot"]["networks"]'
+      - run: docker build --tag music-bot:ci .
       - name: direct webhook smoke
-        run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --build --rm --entrypoint python locust /mnt/loadtest/direct_smoke.py
-      - run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --rm locust
+        run: docker compose --profile loadtest run --pull never --rm --entrypoint python locust /mnt/loadtest/direct_smoke.py
+      - run: docker compose --profile loadtest run --pull never --rm locust
       - run: |
-          active=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) between 1 and 20 from download_jobs")
+          active=$(docker compose --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) between 1 and 20 from download_jobs")
           test "$active" = t
-          direct=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) from download_jobs where track_data->>'direct' = 'true'")
+          direct=$(docker compose --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) from download_jobs where track_data->>'direct' = 'true'")
           test "$direct" -ge 6
-          sources=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(distinct track_data->>'provider') from download_jobs where track_data->>'direct' = 'true'")
+          sources=$(docker compose --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(distinct track_data->>'provider') from download_jobs where track_data->>'direct' = 'true'")
           test "$sources" -eq 6
-          duplicates=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) from (select user_id, track_data->>'provider' as provider, track_data->>'provider_id' as track_id from download_jobs where status in ('pending','processing') group by user_id, provider, track_id having count(*) > 1) as repeated")
+          duplicates=$(docker compose --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) from (select user_id, track_data->>'provider' as provider, track_data->>'provider_id' as track_id from download_jobs where status in ('pending','processing') group by user_id, provider, track_id having count(*) > 1) as repeated")
           test "$duplicates" -eq 0
       - name: verify direct outbox dispatch to rabbitmq
         run: |
-          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --rm --entrypoint python dispatcher -c "from music_bot.worker import dispatch_downloads; dispatch_downloads()"
-          ready=$(docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T rabbitmq rabbitmqctl list_queues -q name messages_ready | awk '$1 == "music-downloads" {print $2}')
+          docker compose --profile loadtest run --pull never --rm --entrypoint python dispatcher -c "from music_bot.worker import dispatch_downloads; dispatch_downloads()"
+          ready=$(docker compose --profile loadtest exec -T rabbitmq rabbitmqctl list_queues -q name messages_ready | awk '$1 == "music-downloads" {print $2}')
           test "${ready:-0}" -gt 0
       - if: failure()
         run: |
-          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest logs --no-color --tail=100 bot telegram-stub dispatcher beat rabbitmq
-          docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest exec -T postgres psql -U music -d music -Atc "select status, count(*), min(next_dispatch_at), now() from download_jobs group by status" || true
+          docker compose --profile loadtest logs --no-color --tail=100 bot telegram-stub dispatcher beat rabbitmq
+          docker compose --profile loadtest exec -T postgres psql -U music -d music -Atc "select status, count(*), min(next_dispatch_at), now() from download_jobs group by status" || true
       - if: always()
-        run: docker compose -f compose.yaml -f compose.loadtest.yaml --profile loadtest down --volumes --remove-orphans
+        run: docker compose --profile loadtest down --volumes --remove-orphans

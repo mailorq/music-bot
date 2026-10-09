@@ -1,0 +1,26 @@
+x-ci-app: &ci-app
+  image: music-bot:ci
+  pull_policy: never
+  build: !reset null
+
+services:
+  postgres:
+    ports: ["127.0.0.1:25432:5432"]
+  redis-rate:
+    ports: ["127.0.0.1:26379:6379"]
+  rabbitmq:
+    ports: ["127.0.0.1:25672:5672"]
+  migrate:
+    <<: *ci-app
+  bot:
+    <<: *ci-app
+    ports: !reset []
+  worker:
+    <<: *ci-app
+  dispatcher:
+    <<: *ci-app
+  beat:
+    <<: *ci-app
+  telegram-stub:
+    <<: *ci-app
+    profiles: [loadtest]
