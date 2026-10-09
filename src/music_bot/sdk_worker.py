@@ -9,6 +9,7 @@ from music_bot.sdk_protocol import (
     SDK_REQUEST,
     SDKConfig,
     SDKLookup,
+    SDKReady,
     SDKResponse,
 )
 
@@ -35,6 +36,8 @@ def run() -> None:
             if config.client_id is None:
                 raise ValueError("soundcloud credentials are unavailable")
             client = SoundcloudProvider(config.client_id.get_secret_value())
+        output.write(SDKReady(status="ready").model_dump_json().encode() + b"\n")
+        output.flush()
         while line := source.readline(REQUEST_LIMIT + 1):
             if len(line) > REQUEST_LIMIT or not line.endswith(b"\n"):
                 raise ValueError("sdk request frame is invalid")

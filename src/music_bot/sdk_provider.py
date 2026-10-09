@@ -12,10 +12,13 @@ from music_bot.sdk_protocol import (
     SDKConfig,
     SDKLookup,
     SDKName,
+    SDKReady,
     SDKRequest,
     SDKResponse,
     SDKSearch,
 )
+
+SDK_STARTUP_TIMEOUT_SECONDS = 10
 
 
 class SDKUnavailable(Exception):
@@ -55,12 +58,15 @@ class SDKProvider:
             SDKSearch(query=SearchQuery(text=query), limit=limit), self._search_timeout
         )
 
+    async def warmup(self) -> None:
+        await self._call(None, SDK_STARTUP_TIMEOUT_SECONDS)
+
     async def alookup(self, direct: DirectTrackUrl) -> Track:
         if direct.provider is not self.name:
             raise ValueError("provider mismatch")
         return (await self._call(SDKLookup(direct=direct), 8))[0]
 
-    async def _call(self, request: SDKRequest, timeout: float) -> list[Track]:
+    async def _call(self, request: SDKRequest | None, timeout: float) -> list[Track]:
         if self._closing:
             raise SDKUnavailable("sdk provider is shutting down")
         task = asyncio.current_task()
@@ -72,20 +78,18 @@ class SDKProvider:
                 if self._closing:
                     raise SDKUnavailable("sdk provider is shutting down")
                 try:
-                    self._sequence += 1
-                    request = request.model_copy(update={"request_id": self._sequence})
                     if self._process is None:
                         self._process = await self._stack.enter_async_context(
                             python_process("music_bot.sdk_worker")
                         )
                         await self._write(self._config)
+                        SDKReady.model_validate_json(await self._read())
+                    if request is None:
+                        return []
+                    self._sequence += 1
+                    request = request.model_copy(update={"request_id": self._sequence})
                     await self._write(request.model_dump_json().encode())
-                    if self._process.stdout is None:
-                        raise RuntimeError("sdk output pipe is unavailable")
-                    line = await self._process.stdout.readline()
-                    if not line.endswith(b"\n") or len(line) > RESPONSE_LIMIT:
-                        raise ValueError("sdk response frame is invalid")
-                    response = SDKResponse.model_validate_json(line)
+                    response = SDKResponse.model_validate_json(await self._read())
                     if response.request_id != request.request_id:
                         raise ValueError("sdk response request changed")
                     if any(track.provider is not self.name for track in response.tracks):
@@ -121,6 +125,14 @@ class SDKProvider:
             raise RuntimeError("sdk input pipe is unavailable")
         self._process.stdin.write(payload + b"\n")
         await self._process.stdin.drain()
+
+    async def _read(self) -> bytes:
+        if self._process is None or self._process.stdout is None:
+            raise RuntimeError("sdk output pipe is unavailable")
+        line = await self._process.stdout.readline()
+        if not line.endswith(b"\n") or len(line) > RESPONSE_LIMIT:
+            raise ValueError("sdk response frame is invalid")
+        return line
 
     async def _discard(self) -> None:
         stack, self._stack = self._stack, AsyncExitStack()

@@ -30,6 +30,12 @@ class SDKConfig(BaseModel):
         )
 
 
+class SDKReady(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    status: Literal["ready"]
+
+
 class SDKSearch(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 

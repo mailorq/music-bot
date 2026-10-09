@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack
 from math import ceil
 from time import monotonic
@@ -487,6 +487,7 @@ class MusicBot:
 
     async def run_polling(self) -> None:
         try:
+            await self._warm_providers()
             await self.dispatcher.start_polling(
                 self.bot,
                 allowed_updates=["message", "callback_query"],
@@ -494,6 +495,20 @@ class MusicBot:
             )
         finally:
             await self._close_resources()
+
+    async def _warm_providers(self) -> None:
+        providers = [
+            provider for provider in self.search._providers if isinstance(provider, SDKProvider)
+        ]
+        results = await asyncio.gather(
+            *(provider.warmup() for provider in providers), return_exceptions=True
+        )
+        for provider, result in zip(providers, results, strict=True):
+            if isinstance(result, BaseException):
+                logger.warning(
+                    "provider startup failed",
+                    extra={"provider": provider.name.value, "error_type": type(result).__name__},
+                )
 
     async def _close_resources(self) -> None:
         async with AsyncExitStack() as stack:
@@ -547,18 +562,21 @@ class MusicBot:
         handler.register(app, path="/webhook")
         setup_application(app, self.dispatcher, bot=self.bot)
 
-        async def configure_webhook(_: web.Application) -> None:
-            await self.bot.set_webhook(
-                f"{base_url.rstrip('/')}/webhook",
-                allowed_updates=["message", "callback_query"],
-                secret_token=secret,
-            )
+        async def lifespan(_: web.Application) -> AsyncIterator[None]:
+            try:
+                await self._warm_providers()
+                await self.bot.set_webhook(
+                    f"{base_url.rstrip('/')}/webhook",
+                    allowed_updates=["message", "callback_query"],
+                    secret_token=secret,
+                )
+                yield
+            finally:
+                async with AsyncExitStack() as stack:
+                    stack.push_async_callback(self.bot.session.close)
+                    stack.push_async_callback(self._close_resources)
 
-        async def close_redis(_: web.Application) -> None:
-            await self._close_resources()
-
-        app.on_startup.append(configure_webhook)
-        app.on_cleanup.append(close_redis)
+        app.cleanup_ctx.append(lifespan)
         web.run_app(app, host=self.settings.webhook_host, port=self.settings.webhook_port)
 
 

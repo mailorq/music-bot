@@ -85,7 +85,6 @@ async def run() -> None:
             spotify_client_id=SecretStr("offline-id"),
             spotify_client_secret=SecretStr("offline-secret"),
             soundcloud_client_id=SecretStr("offline-id"),
-            search_timeout_seconds=30,
         )
     )
     providers = [
@@ -97,6 +96,10 @@ async def run() -> None:
     fd_before = len(list(Path("/proc/self/fd").iterdir()))
     started = monotonic()
     try:
+        await app._warm_providers()
+        startup_ms = (monotonic() - started) * 1000
+        assert all(provider._process is not None for provider in providers)
+        started = monotonic()
         cold = await asyncio.gather(*(provider.asearch("track title", 1) for provider in providers))
         cold_ms = (monotonic() - started) * 1000
         assert len(providers) == 3 and len({batch[0].title for batch in cold}) == 3
@@ -132,19 +135,21 @@ async def run() -> None:
                 assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
                 memory = cgroup("memory.current")
                 transient_samples.append({"extractors": count, "memory_bytes": memory})
-        assert cgroup("memory.peak") < cgroup("memory.max") * 0.9
+        peak_bytes = cgroup("memory.peak")
         report: dict[str, object] = {
             "scope": "offline metadata; actual sdk imports, sessions and token cache",
-            "cold_three_ms": round(cold_ms, 2),
+            "startup_three_ms": round(startup_ms, 2),
+            "first_three_ms": round(cold_ms, 2),
             "warm_three_p50_ms": round(median(samples), 2),
             "warm_three_p95_ms": round(sorted(samples)[18], 2),
             "hung_timeout_ms": round(timeout_ms, 2),
             "warmed_memory_bytes": warmed_bytes,
             "extractor_memory": transient_samples,
-            "memory_peak_bytes": cgroup("memory.peak"),
+            "memory_peak_bytes": peak_bytes,
             "memory_limit_bytes": cgroup("memory.max"),
             "spotify_auth_requests": 1,
-            "measurement_startup_deadline_seconds": 30,
+            "startup_deadline_seconds": 10,
+            "search_deadline_seconds": 4,
         }
     finally:
         await app._close_resources()
@@ -154,6 +159,7 @@ async def run() -> None:
     assert fd_after == fd_before
     report.update(fd_before=fd_before, fd_after=fd_after)
     print(json.dumps(report), flush=True)
+    assert peak_bytes < cgroup("memory.max") * 0.9
 
 
 if __name__ == "__main__":

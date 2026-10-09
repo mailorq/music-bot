@@ -186,13 +186,14 @@ class SoundcloudProvider:
     name = Provider.SOUNDCLOUD
 
     def __init__(self, client_id: str) -> None:
-        self._client_id = client_id
-
-    def search(self, query: str, limit: int) -> list[Track]:
         from soundcloud import SoundCloud
 
+        self._client_id = client_id
+        self._client_type = SoundCloud
+
+    def search(self, query: str, limit: int) -> list[Track]:
         tracks: list[Track] = []
-        client = SoundCloud(client_id=self._client_id)
+        client = self._client_type(client_id=self._client_id)
         client._session.timeout = 3
         with closing(client._session):
             for item in islice(client.search_tracks(query, limit=limit), limit):
@@ -219,12 +220,11 @@ class SoundcloudProvider:
         return tracks
 
     def lookup(self, direct: DirectTrackUrl) -> Track:
-        from soundcloud import SoundCloud
         from soundcloud.resource.track import Track as SoundcloudTrack
 
         if direct.provider is not self.name:
             raise ValueError("provider mismatch")
-        client = SoundCloud(client_id=self._client_id)
+        client = self._client_type(client_id=self._client_id)
         client._session.timeout = 3
         with closing(client._session):
             item = client.resolve(direct.clean_url)

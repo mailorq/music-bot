@@ -272,3 +272,59 @@ def test_lookup_boundary_rejects_internal_urls() -> None:
             '{"direct":{"provider":"soundcloud","track_id":"sample",'
             '"clean_url":"https://127.0.0.1/artist/sample"}}'
         )
+
+
+async def test_prewarm_preserves_short_request_deadline_without_searching(
+    monkeypatch: pytest.MonkeyPatch,
+    sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+) -> None:
+    monkeypatch.setattr(
+        "music_bot.processes.python_child",
+        lambda _: [
+            sys.executable,
+            "-c",
+            _CHILD.replace("self.calls = 0", "time.sleep(.25); self.calls = 0"),
+        ],
+    )
+    async with SDKProvider(Provider.YOUTUBE_MUSIC, search_timeout=0.1) as sdk:
+        await sdk.warmup()
+        assert (await sdk.asearch("track title", 1))[0].artist == "1"
+
+
+async def test_failed_warmup_reaps_child_and_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+    sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+) -> None:
+    processes, _ = sdk_children
+    monkeypatch.setattr("music_bot.sdk_provider.SDK_STARTUP_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(
+        "music_bot.processes.python_child",
+        lambda _: [
+            sys.executable,
+            "-c",
+            _CHILD.replace("self.calls = 0", "time.sleep(60); self.calls = 0"),
+        ],
+    )
+    async with SDKProvider(Provider.YOUTUBE_MUSIC) as sdk:
+        with pytest.raises(TimeoutError):
+            await sdk.warmup()
+        assert processes[0].returncode is not None and sdk._process is None
+        monkeypatch.setattr("music_bot.sdk_provider.SDK_STARTUP_TIMEOUT_SECONDS", 10)
+        monkeypatch.setattr(
+            "music_bot.processes.python_child", lambda _: [sys.executable, "-c", _CHILD]
+        )
+        await sdk.warmup()
+        assert await sdk.asearch("track title", 1)
+
+
+async def test_empty_readiness_frame_is_rejected_and_child_reaped(
+    monkeypatch: pytest.MonkeyPatch,
+    sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+) -> None:
+    processes, _ = sdk_children
+    code = "import sys,time; print('{}',flush=True); time.sleep(60)"
+    monkeypatch.setattr("music_bot.processes.python_child", lambda _: [sys.executable, "-c", code])
+    async with SDKProvider(Provider.YOUTUBE_MUSIC) as sdk:
+        with pytest.raises(ValueError):
+            await sdk.warmup()
+        assert processes[0].returncode is not None and sdk._process is None
