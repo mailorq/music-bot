@@ -8,10 +8,10 @@ The product is a Telegram bot that finds track metadata from supported catalogs 
 
 - A user can search by a validated track title, open a result in its source client, or request an MP3.
 - A user can submit one supported track URL and create a download job without a search session.
-- Search catalogs are YouTube Music, SoundCloud, Spotify, iTunes metadata, and Bandcamp. A zero-result YouTube Music search may use bounded YouTube search. Spotify and iTunes provide metadata; their audio lookup uses YouTube.
+- Search catalogs are YouTube Music, SoundCloud, Spotify, iTunes metadata, and Bandcamp. A zero-result YouTube Music search may use bounded YouTube search. Spotify and iTunes provide metadata; their audio lookup uses YouTube. Artist/title matching cannot prove the identity of the audio recording and may reject valid variants.
 - Direct track URLs cover YouTube and YouTube Music, Spotify, Apple Music, SoundCloud, and Bandcamp. Album, playlist, profile, unknown-host, malformed, and unsafe URLs are rejected before provider lookup.
 - The output is MP3 only, with artwork when available. Accepted duration is 30 to 1200 seconds and the Telegram upload is bounded by the configured 50 MiB file limit.
-- The bot identifies users through Telegram update IDs. There is no local account system, web frontend, WebApp authentication, or admin API.
+- The bot identifies users through `from_user.id` carried by Telegram updates. Webhook mode authenticates the update source with its secret token. There is no local account system, web frontend, WebApp authentication, or admin API.
 
 ## First release profile
 
@@ -34,6 +34,8 @@ The documented 15,000 RPS figure is an architectural ceiling only. It is not a r
 | Capacity envelope | A repeatable load report records latency, errors, queue wait, memory, CPU, pools, and backlog for the declared release profile | CI exercises a 10-user synthetic Locust path; it does not establish sustained production capacity or 15,000 RPS | Open measurement task |
 | Operations | Backup restore, migration/rollback, secret handling, alerts, and service recovery are demonstrated on the release topology | Compose hardening and monitoring configuration exist; no production restore drill is recorded in the current evidence | Open release task |
 | CI and packaging | Quality, integration, and load-test jobs pass; Compose validates with disposable test credentials; image and guarded process checks pass | GitHub Actions run `37545369472` completed successfully for `e91e65e`; local `docker compose config --quiet` passed with dummy CI values | Passing at recorded revision |
+
+The CI gate passes when all required jobs complete successfully. An external image-registry error, skipped provider credentials, or a running container without task-consumption evidence leaves the corresponding gate open.
 
 ## Remaining work order
 
