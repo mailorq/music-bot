@@ -48,6 +48,8 @@ app log files --> alloy --> loki --> grafana
 
 The bot separates title queries from URLs before catalog search. Search results use 300-second result sessions; the direct link path resolves one track and skips the session. Both paths reserve a download token and write a PostgreSQL job. Beat schedules the dispatcher on a separate control queue. The dispatcher publishes due job IDs to the media queue; the worker claims each row under a transaction and sends the MP3. The database row is the dispatch record. No separate gRPC service is deployed; the only remote APIs use HTTPS.
 
+Release boundaries, current evidence, and remaining acceptance gates are tracked in [release-scope.md](docs/release-scope.md).
+
 ## Tech stack
 
 | Layer | Technology |
