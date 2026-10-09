@@ -1,6 +1,6 @@
 # release scope and acceptance
 
-This document defines the first release boundary and the evidence required before calling the project production-ready. It reflects verified repository revision `249b519` on `dev`.
+This document defines the first release boundary and the evidence required before calling the project production-ready. It reflects verified repository revision `78baabe` on `dev`.
 
 ## Product contract
 
@@ -28,24 +28,23 @@ The documented 15,000 RPS figure is an architectural ceiling only. It is not a r
 | Abuse controls | Redis reservations are atomic; duplicate callbacks and direct requests do not create duplicate active jobs; saturation returns bounded backpressure | Redis and PostgreSQL integration tests; bounded webhook, provider, database, and queue admission | Implemented, regression-gated |
 | Media output | Accepted jobs produce a valid MP3 within duration and file limits; artwork failure has an audio-only fallback; child processes and temporary files are cleaned up | CI encoder/probe and process-death gates; sample media checks are recorded in `docs/verification/` | Implemented, partially exercised end to end |
 | Durable dispatch | Pending jobs recover after broker or worker interruption; stale attempts cannot overwrite newer state | Outbox, lease, fencing, retry, and broker integration coverage; CI requires a completed worker task | Implemented, regression-gated |
-| Provider lifetime | Every provider call has a hard wall deadline; cancellation and shutdown release capacity within that deadline | Async iTunes and native child work are bounded; synchronous YouTube Music, Spotify, and SoundCloud SDK calls can outlive caller cancellation | Open release blocker for stable production |
+| Provider lifetime | Work and admission have wall deadlines; timeout/cancellation terminate the underlying call before capacity is reused | Async iTunes; guarded native contexts; persistent SDK children with bounded startup, strict readiness, cancellation, recovery and shared token-cache tests; current Linux resource smoke | Implemented, regression-gated |
 | Live provider credentials | Each credentialed integration completes a positive metadata check with the real configured credential | Spotify credentialed metadata is not verified in the current evidence; missing credentials must be reported as skipped | Open verification task |
 | Telegram delivery | Success, retryable rejection, permanent rejection, and uncertain send outcomes are visible and follow the documented no-blind-retry policy | Delivery is at least once; `sendAudio` and the PostgreSQL commit are not atomic | Known system boundary; operational acceptance remains open |
 | Capacity envelope | A repeatable load report records latency, errors, queue wait, memory, CPU, pools, and backlog for the declared release profile | CI exercises a 10-user synthetic Locust path; it does not establish sustained production capacity or 15,000 RPS | Open measurement task |
 | Operations | Backup restore, migration/rollback, secret handling, alerts, and service recovery are demonstrated on the release topology | Compose hardening and monitoring configuration exist; no production restore drill is recorded in the current evidence | Open release task |
-| CI and packaging | Quality, integration, and load-test jobs pass; Compose validates with disposable test credentials; image and guarded process checks pass | [Required CI run](https://github.com/mailorq/music-bot/actions/runs/37996720776) passed all three jobs for `249b519`, including actual host TCP access, migrations, integration tests, worker task completion and containerized load checks | Passing at verified revision |
+| CI and packaging | Quality, integration, and load-test jobs pass; Compose validates with disposable test credentials; image and guarded process checks pass | [Required CI run](https://github.com/mailorq/music-bot/actions/runs/38001104121) passed all three jobs for `78baabe`: 273 unit tests, 13 integration tests, packaged SDK resource smoke, worker completion and containerized load checks | Passing at verified revision |
 
 The CI gate passes when all required jobs complete successfully. An external image-registry error, skipped provider credentials, or a running container without task-consumption evidence leaves the corresponding gate open.
 
-Scope definition is complete: supported flows, the deployment boundary, open release gates, and verification procedures are recorded. Production acceptance remains open for provider lifetime, credentialed integrations, delivery operations, sustained capacity, and recovery drills.
+Scope definition is complete: supported flows, the deployment boundary, open release gates, and verification procedures are recorded. Provider lifetime is complete within the reviewed runtime scope. Production acceptance remains open for credentialed integrations, delivery operations, sustained network-payload capacity, and recovery drills.
 
 ## Remaining work order
 
-1. Bound synchronous provider SDK lifetime. Compare a supervised persistent subprocess pool with the current thread path using timeout, cancellation, restart, RSS, and startup measurements. Preserve provider token reuse where needed. Select the smallest design that can kill a stuck call and prove slot cleanup.
-2. Complete the credentialed live-provider matrix. Record each provider and URL form as passed, failed, or skipped; never count missing credentials as a pass.
-3. Close delivery and operations acceptance. Exercise Telegram stub outcomes, database failure after send, queue recovery, backup restore, and migration rollback. Document operator action for `delivery_unknown`.
-4. Measure the supported capacity envelope. Run cold-cache, hot-cache, download saturation, and dependency-degradation profiles on a declared reference host; record p50/p95/p99, errors, queue delay, Redis memory, PostgreSQL pool use, RabbitMQ backlog, worker RSS/CPU, and tmpfs use.
-5. Perform a final scoped read-only review, rerun CI and the selected load profile, update the audit and operations docs, and state remaining limitations explicitly.
+1. Complete the credentialed live-provider matrix. Record each provider and URL form as passed, failed, or skipped; never count missing credentials as a pass.
+2. Close delivery and operations acceptance. Exercise Telegram stub outcomes, database failure after send, queue recovery, backup restore, and migration rollback. Document operator action for `delivery_unknown`.
+3. Measure the supported capacity envelope. Run cold-cache, hot-cache, download saturation, and dependency-degradation profiles on a declared reference host; record p50/p95/p99, errors, queue delay, Redis memory, PostgreSQL pool use, RabbitMQ backlog, worker RSS/CPU, and tmpfs use.
+4. Perform a final scoped read-only review, rerun CI and the selected load profile, update the audit and operations docs, and state remaining limitations explicitly.
 
 ## Explicit non-goals for the first release
 

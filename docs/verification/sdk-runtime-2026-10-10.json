@@ -1,0 +1,113 @@
+{
+  "checked_on": "2026-10-10",
+  "implementation_revision": "78baabe",
+  "scope": "offline metadata and authentication; real sdk constructors, sessions, token cache and initialized extractors",
+  "container": {
+    "memory_bytes": 536870912,
+    "cpus": 1,
+    "pids_limit": 128,
+    "network": "none",
+    "read_only": true,
+    "capabilities_dropped": "all",
+    "no_new_privileges": true,
+    "tmpfs_mib": 64
+  },
+  "local_probe": {
+    "cold_three_ms": 3661.64,
+    "warm_three_p50_ms": 11.17,
+    "warm_three_p95_ms": 11.49,
+    "hung_deadline_ms": 200,
+    "hung_timeout_ms": 203.95,
+    "warmed_memory_bytes": 347639808,
+    "one_extractor_memory_bytes": 422240256,
+    "memory_peak_bytes": 430338048,
+    "spotify_auth_requests": 1,
+    "measurement_startup_deadline_seconds": 30,
+    "fd_before": 7,
+    "fd_after": 7
+  },
+  "local_prewarm_probe": {
+    "startup_three_ms": 3859.69,
+    "first_three_ms": 11.07,
+    "warm_three_p50_ms": 10.74,
+    "warm_three_p95_ms": 10.88,
+    "hung_timeout_ms": 202.27,
+    "warmed_memory_bytes": 348770304,
+    "one_extractor_memory_bytes": 423186432,
+    "memory_peak_bytes": 431284224,
+    "startup_deadline_seconds": 10,
+    "search_deadline_seconds": 4,
+    "fd_before": 7,
+    "fd_after": 7
+  },
+  "prewarm_decision_evidence": {
+    "revision": "ffbad5b",
+    "ci_run": "https://github.com/mailorq/music-bot/actions/runs/38000103523",
+    "cold_three_ms": 6399.39,
+    "memory_peak_bytes": 433836032,
+    "unit_tests_passed": 268,
+    "integration_tests_passed": 13,
+    "locust": {
+      "users": 10,
+      "duration_seconds": 20,
+      "aggregate_requests": 1509,
+      "aggregate_rps": 76.05,
+      "failures": 0,
+      "scope": "webhook and telegram stub; deterministic providers; media delivery disabled"
+    }
+  },
+  "independent_sizing_probe": {
+    "warmed_memory_bytes": 347779072,
+    "one_extractor_memory_bytes": 423366656,
+    "two_extractors_memory_bytes": 498724864,
+    "memory_peak_bytes": 505782272
+  },
+  "decision": "three lazy sdk children; one shared native metadata extractor slot",
+  "local_unit_tests": {
+    "passed": 269,
+    "linux_only_skipped": 3,
+    "integration_deselected": 13,
+    "final_focused_tests_passed": 23
+  },
+  "limitations": [
+    "metadata and authentication responses are offline",
+    "live provider latency and credentialed spotify access are not measured",
+    "raw sdk http and json allocations are outside the ipc response cap",
+    "the measurement startup budget is not the default search deadline",
+    "sustained production capacity and host failover remain open"
+  ],
+  "ci_verification": {
+    "revision": "78baabe",
+    "run_url": "https://github.com/mailorq/music-bot/actions/runs/38001104121",
+    "jobs": {
+      "quality": "passed",
+      "integration": "passed",
+      "loadtest": "passed"
+    },
+    "unit_tests_passed": 273,
+    "integration_tests_passed": 13,
+    "sdk_probe": {
+      "startup_three_ms": 4372.42,
+      "first_three_ms": 11.14,
+      "warm_three_p50_ms": 10.85,
+      "warm_three_p95_ms": 10.91,
+      "hung_timeout_ms": 204.06,
+      "warmed_memory_bytes": 349073408,
+      "one_extractor_memory_bytes": 421167104,
+      "memory_peak_bytes": 431968256,
+      "fd_before": 7,
+      "fd_after": 7,
+      "spotify_auth_requests": 1
+    },
+    "locust": {
+      "users": 10,
+      "duration_seconds": 20,
+      "aggregate_requests": 1474,
+      "aggregate_rps": 74.4,
+      "aggregate_p95_ms": 13,
+      "aggregate_p99_ms": 23,
+      "failures": 0,
+      "scope": "webhook and telegram stub; deterministic providers; media delivery disabled"
+    }
+  }
+}
