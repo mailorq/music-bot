@@ -11,9 +11,11 @@ from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from pydantic import SecretStr
+
 from music_bot.direct import DirectMetadataInvalid, DirectResolver
 from music_bot.models import Provider, Track
-from music_bot.providers import SoundcloudProvider, SpotifyProvider
+from music_bot.sdk_provider import SDKProvider
 from music_bot.url_parser import (
     InvalidTrackUrl,
     UnsupportedTrackResource,
@@ -109,8 +111,10 @@ async def check_sources() -> tuple[list[Result], Track | None]:
     spotify_id, spotify_secret = os.getenv("SPOTIFY_CLIENT_ID"), os.getenv("SPOTIFY_CLIENT_SECRET")
     soundcloud_id = os.getenv("SOUNDCLOUD_CLIENT_ID")
     resolver = DirectResolver(
-        SpotifyProvider(spotify_id, spotify_secret) if spotify_id and spotify_secret else None,
-        SoundcloudProvider(soundcloud_id) if soundcloud_id else None,
+        SDKProvider(Provider.SPOTIFY, SecretStr(spotify_id), SecretStr(spotify_secret))
+        if spotify_id and spotify_secret
+        else None,
+        SDKProvider(Provider.SOUNDCLOUD, SecretStr(soundcloud_id)) if soundcloud_id else None,
     )
     targets = {}
     bandcamp: Track | None = None

@@ -1,4 +1,4 @@
-import time
+import asyncio
 from typing import Any
 
 import httpx
@@ -121,7 +121,7 @@ async def test_youtube_fallback_runs_only_after_successful_empty_music_search() 
         def __init__(self, fail: bool) -> None:
             self.fail = fail
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             if self.fail:
                 raise OSError("provider down")
             return []
@@ -132,7 +132,7 @@ async def test_youtube_fallback_runs_only_after_successful_empty_music_search() 
         def __init__(self) -> None:
             self.calls = 0
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             self.calls += 1
             return []
 
@@ -150,14 +150,14 @@ async def test_youtube_fallback_starts_before_slow_provider_finishes() -> None:
     class Primary:
         name = Provider.YOUTUBE_MUSIC
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             return []
 
     class Slow:
         name = Provider.BANDCAMP
 
-        def search(self, query: str, limit: int) -> list[Track]:
-            time.sleep(0.3)
+        async def asearch(self, query: str, limit: int) -> list[Track]:
+            await asyncio.sleep(0.3)
             return []
 
     class Fallback:
@@ -166,7 +166,7 @@ async def test_youtube_fallback_starts_before_slow_provider_finishes() -> None:
         def __init__(self) -> None:
             self.called = False
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             self.called = True
             return []
 

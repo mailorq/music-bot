@@ -1,6 +1,4 @@
 import asyncio
-import threading
-import time
 from collections.abc import Sequence
 from types import SimpleNamespace
 
@@ -182,7 +180,7 @@ def test_soundcloud_provider_skips_incomplete_item(monkeypatch: pytest.MonkeyPat
                 ),
             ]
 
-    monkeypatch.setattr("music_bot.providers.SoundCloud", lambda client_id: Client())
+    monkeypatch.setattr("soundcloud.SoundCloud", lambda client_id: Client())
     provider = SoundcloudProvider("test")
 
     tracks = provider.search("oasis wonderwall", 3)
@@ -222,7 +220,7 @@ async def test_search_merges_and_ranks_provider_results() -> None:
             self.name = name
             self._tracks = tracks
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             return list(self._tracks[:limit])
 
     exact = Track(
@@ -267,8 +265,8 @@ async def test_burst_waits_for_provider_slots_instead_of_returning_empty() -> No
     class SlowProvider:
         name = Provider.YOUTUBE_MUSIC
 
-        def search(self, query: str, limit: int) -> list[Track]:
-            time.sleep(0.05)
+        async def asearch(self, query: str, limit: int) -> list[Track]:
+            await asyncio.sleep(0.05)
             return [track]
 
     service = SearchService([SlowProvider()], timeout_seconds=1, provider_parallelism=2)
@@ -282,7 +280,7 @@ async def test_all_failed_providers_raise_busy() -> None:
     class FailedProvider:
         name = Provider.YOUTUBE_MUSIC
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             raise TimeoutError
 
     with pytest.raises(SearchBusyError):
@@ -294,13 +292,13 @@ async def test_empty_partial_failure_is_not_reported_as_complete() -> None:
     class EmptyProvider:
         name = Provider.ITUNES
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             return []
 
     class FailedProvider:
         name = Provider.YOUTUBE_MUSIC
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             raise TimeoutError
 
     with pytest.raises(SearchBusyError):
@@ -309,16 +307,16 @@ async def test_empty_partial_failure_is_not_reported_as_complete() -> None:
 
 @pytest.mark.asyncio
 async def test_provider_quota_is_checked_after_slot_admission() -> None:
-    entered = threading.Event()
-    release = threading.Event()
+    entered = asyncio.Event()
+    release = asyncio.Event()
     admissions = 0
 
     class BlockedProvider:
         name = Provider.ITUNES
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             entered.set()
-            release.wait(timeout=1)
+            await release.wait()
             return []
 
     async def admit(provider: Provider) -> bool:
@@ -331,7 +329,7 @@ async def test_provider_quota_is_checked_after_slot_admission() -> None:
     )
     first = asyncio.create_task(service.search("first", 1))
     try:
-        assert await asyncio.to_thread(entered.wait, 1)
+        await asyncio.wait_for(entered.wait(), timeout=1)
         with pytest.raises(SearchBusyError):
             await service.search("second", 1)
         assert admissions == 1
@@ -352,7 +350,7 @@ async def test_cancelled_provider_admission_releases_slot() -> None:
     class EmptyProvider:
         name = Provider.ITUNES
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             return []
 
     async def admit(provider: Provider) -> bool:
@@ -380,7 +378,7 @@ async def test_provider_admission_obeys_search_deadline() -> None:
     class EmptyProvider:
         name = Provider.ITUNES
 
-        def search(self, query: str, limit: int) -> list[Track]:
+        async def asearch(self, query: str, limit: int) -> list[Track]:
             raise AssertionError("provider search started after the deadline")
 
     async def admit(provider: Provider) -> bool:

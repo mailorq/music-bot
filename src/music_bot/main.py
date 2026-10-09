@@ -45,12 +45,10 @@ from music_bot.provider_gate import ProviderGate
 from music_bot.providers import (
     BandcampAdapter,
     SearchBackend,
-    SoundcloudProvider,
-    SpotifyProvider,
-    YoutubeMusicProvider,
     YoutubeSearchProvider,
     iTunesSearchAdapter,
 )
+from music_bot.sdk_provider import SDKProvider
 from music_bot.search import SearchBusyError, SearchService
 from music_bot.state import RateLimiter, ResultStore, SearchCache
 from music_bot.url_parser import (
@@ -108,21 +106,27 @@ class MusicBot:
         self.provider_gate = ProviderGate()
 
         providers: list[SearchBackend] = [
-            YoutubeMusicProvider(),
+            SDKProvider(Provider.YOUTUBE_MUSIC, search_timeout=settings.search_timeout_seconds),
             iTunesSearchAdapter(),
             BandcampAdapter(),
         ]
-        direct_soundcloud: SoundcloudProvider | None = None
-        direct_spotify: SpotifyProvider | None = None
+        direct_soundcloud: SDKProvider | None = None
+        direct_spotify: SDKProvider | None = None
         if settings.soundcloud_client_id is not None:
-            soundcloud_id = settings.soundcloud_client_id.get_secret_value()
-            providers.append(SoundcloudProvider(soundcloud_id))
-            direct_soundcloud = SoundcloudProvider(soundcloud_id)
+            direct_soundcloud = SDKProvider(
+                Provider.SOUNDCLOUD,
+                settings.soundcloud_client_id,
+                search_timeout=settings.search_timeout_seconds,
+            )
+            providers.append(direct_soundcloud)
         if settings.spotify_client_id is not None and settings.spotify_client_secret is not None:
-            spotify_id = settings.spotify_client_id.get_secret_value()
-            spotify_secret = settings.spotify_client_secret.get_secret_value()
-            providers.append(SpotifyProvider(spotify_id, spotify_secret))
-            direct_spotify = SpotifyProvider(spotify_id, spotify_secret)
+            direct_spotify = SDKProvider(
+                Provider.SPOTIFY,
+                settings.spotify_client_id,
+                settings.spotify_client_secret,
+                search_timeout=settings.search_timeout_seconds,
+            )
+            providers.append(direct_spotify)
         self.direct = DirectResolver(
             direct_spotify,
             direct_soundcloud,

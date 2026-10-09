@@ -19,7 +19,7 @@ class SyntheticProvider:
     def __init__(self, name: Provider) -> None:
         self.name = name
 
-    def search(self, query: str, limit: int) -> list[Track]:
+    async def asearch(self, query: str, limit: int) -> list[Track]:
         lower = query.casefold()
         if self.name is Provider.YOUTUBE_MUSIC and any(
             source in lower for source in ("itunes", "bandcamp", "fallback")

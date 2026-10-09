@@ -36,7 +36,7 @@ def test_stub_records_view_then_download_for_same_user() -> None:
     assert user_id not in latest_text
 
 
-def test_synthetic_catalog_routes_match_source_cases() -> None:
+async def test_synthetic_catalog_routes_match_source_cases() -> None:
     providers = [
         SyntheticProvider(Provider.YOUTUBE_MUSIC),
         SyntheticProvider(Provider.ITUNES),
@@ -49,7 +49,7 @@ def test_synthetic_catalog_routes_match_source_cases() -> None:
         ("bandcamp sample", Provider.BANDCAMP),
         ("youtube fallback", Provider.YOUTUBE),
     ):
-        tracks = [track for provider in providers for track in provider.search(query, 1)]
+        tracks = [track for provider in providers for track in await provider.asearch(query, 1)]
         assert [track.provider for track in tracks] == [expected]
 
 

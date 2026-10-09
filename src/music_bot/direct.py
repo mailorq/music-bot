@@ -3,6 +3,7 @@ import logging
 import re
 import subprocess
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -13,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from music_bot.models import DirectTrackUrl, Provider, Track
 from music_bot.processes import run_python
 from music_bot.provider_gate import ProviderGate, ProviderUnavailable
-from music_bot.providers import SoundcloudProvider, SpotifyProvider
+from music_bot.sdk_provider import SDKProvider, SDKUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +48,8 @@ class _AppleLookup(BaseModel):
 class DirectResolver:
     def __init__(
         self,
-        spotify: SpotifyProvider | None,
-        soundcloud: SoundcloudProvider | None,
+        spotify: SDKProvider | None,
+        soundcloud: SDKProvider | None,
         parallelism: int = 8,
         gate: ProviderGate | None = None,
         admit: Callable[[Provider], Awaitable[bool]] | None = None,
@@ -58,7 +59,7 @@ class DirectResolver:
         self._slots = asyncio.Semaphore(parallelism)
         self._gate = gate or ProviderGate()
         self._admit = admit
-        self._running: dict[asyncio.Task[Track], bool] = {}
+        self._running: set[asyncio.Task[Track]] = set()
         self._closing = False
 
     async def resolve(self, direct: DirectTrackUrl) -> Track:
@@ -91,11 +92,10 @@ class DirectResolver:
             raise
 
         task = asyncio.create_task(self._resolve(direct))
-        cancellable = direct.provider not in {Provider.SPOTIFY, Provider.SOUNDCLOUD}
-        self._running[task] = cancellable
+        self._running.add(task)
 
         def release(done: asyncio.Task[Track]) -> None:
-            self._running.pop(done, None)
+            self._running.discard(done)
             self._gate.release(host)
             self._slots.release()
             if not done.cancelled():
@@ -103,7 +103,7 @@ class DirectResolver:
 
         task.add_done_callback(release)
         try:
-            track = await asyncio.wait_for(task if cancellable else asyncio.shield(task), timeout=9)
+            track = await asyncio.wait_for(task, timeout=9)
             self._gate.succeeded(direct.provider)
             return track
         except TimeoutError as error:
@@ -120,11 +120,21 @@ class DirectResolver:
         if direct.provider is Provider.SPOTIFY:
             if self._spotify is None:
                 raise DirectMetadataBusy("spotify credentials are not configured")
-            return await asyncio.to_thread(self._spotify.lookup, direct)
+            try:
+                return await self._spotify.alookup(direct)
+            except SDKUnavailable as error:
+                raise DirectMetadataBusy("spotify is unavailable") from error
+            except ValueError as error:
+                raise DirectMetadataInvalid("spotify metadata is invalid") from error
         if direct.provider is Provider.SOUNDCLOUD:
             if self._soundcloud is None:
                 raise DirectMetadataBusy("soundcloud credentials are not configured")
-            return await asyncio.to_thread(self._soundcloud.lookup, direct)
+            try:
+                return await self._soundcloud.alookup(direct)
+            except SDKUnavailable as error:
+                raise DirectMetadataBusy("soundcloud is unavailable") from error
+            except ValueError as error:
+                raise DirectMetadataInvalid("soundcloud metadata is invalid") from error
         if direct.provider is Provider.ITUNES:
             return await self._apple_lookup(direct)
         return await self._extract(direct)
@@ -204,15 +214,12 @@ class DirectResolver:
 
     async def aclose(self) -> None:
         self._closing = True
-        cancellable = [task for task, cancel in self._running.items() if cancel]
-        for task in cancellable:
+        running = list(self._running)
+        for task in running:
             task.cancel()
-        if cancellable:
-            await asyncio.gather(*cancellable, return_exceptions=True)
-        if self._running:
-            await asyncio.wait(set(self._running), timeout=9)
-        if self._running:
-            logger.warning("direct metadata calls still running at shutdown")
-            return
-        if self._spotify is not None:
-            await asyncio.to_thread(self._spotify.close)
+        if running:
+            await asyncio.gather(*running, return_exceptions=True)
+        async with AsyncExitStack() as stack:
+            for provider in (self._spotify, self._soundcloud):
+                if provider is not None:
+                    stack.push_async_callback(provider.aclose)

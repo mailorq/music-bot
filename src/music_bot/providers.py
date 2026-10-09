@@ -7,24 +7,11 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 import orjson
-import requests
-import spotipy
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
-from soundcloud import SoundCloud
-from soundcloud.resource.track import Track as SoundcloudTrack
-from spotipy.cache_handler import MemoryCacheHandler
-from spotipy.oauth2 import SpotifyClientCredentials
-from ytmusicapi import YTMusic
 
 from music_bot.models import DirectTrackUrl, Provider, Track
 from music_bot.processes import run_python
 from music_bot.url_parser import InvalidTrackUrl, parse_direct_track_url
-
-
-class SearchProvider(Protocol):
-    name: Provider
-
-    def search(self, query: str, limit: int) -> list[Track]: ...
 
 
 @runtime_checkable
@@ -34,7 +21,7 @@ class AsyncSearchProvider(Protocol):
     async def asearch(self, query: str, limit: int) -> list[Track]: ...
 
 
-type SearchBackend = SearchProvider | AsyncSearchProvider
+type SearchBackend = AsyncSearchProvider
 
 
 class _ProviderPayload(BaseModel):
@@ -61,6 +48,9 @@ class YoutubeMusicProvider:
     name = Provider.YOUTUBE_MUSIC
 
     def __init__(self) -> None:
+        import requests
+        from ytmusicapi import YTMusic
+
         session = requests.Session()
         session.__dict__["request"] = partial(session.request, timeout=3)
         self._client = YTMusic(requests_session=session)
@@ -122,6 +112,10 @@ class SpotifyProvider:
     name = Provider.SPOTIFY
 
     def __init__(self, client_id: str, client_secret: str) -> None:
+        import spotipy
+        from spotipy.cache_handler import MemoryCacheHandler
+        from spotipy.oauth2 import SpotifyClientCredentials
+
         credentials = SpotifyClientCredentials(
             client_id=client_id,
             client_secret=client_secret,
@@ -195,6 +189,8 @@ class SoundcloudProvider:
         self._client_id = client_id
 
     def search(self, query: str, limit: int) -> list[Track]:
+        from soundcloud import SoundCloud
+
         tracks: list[Track] = []
         client = SoundCloud(client_id=self._client_id)
         client._session.timeout = 3
@@ -223,6 +219,9 @@ class SoundcloudProvider:
         return tracks
 
     def lookup(self, direct: DirectTrackUrl) -> Track:
+        from soundcloud import SoundCloud
+        from soundcloud.resource.track import Track as SoundcloudTrack
+
         if direct.provider is not self.name:
             raise ValueError("provider mismatch")
         client = SoundCloud(client_id=self._client_id)

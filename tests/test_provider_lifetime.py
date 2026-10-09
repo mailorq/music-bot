@@ -1,18 +1,18 @@
 import asyncio
 import subprocess
 import sys
-import threading
 from collections.abc import AsyncIterator
-from typing import Any, cast
+from typing import Any
 
 import httpx
 import pytest
 
 from music_bot.direct import DirectMetadataBusy, DirectResolver
-from music_bot.models import DirectTrackUrl, Provider, Track
+from music_bot.models import Provider
 from music_bot.processes import run_python
 from music_bot.provider_gate import ProviderGate
-from music_bot.providers import BandcampAdapter, SpotifyProvider, iTunesSearchAdapter
+from music_bot.providers import BandcampAdapter, iTunesSearchAdapter
+from music_bot.sdk_provider import SDKProvider
 from music_bot.search import SearchBusyError, SearchService
 from music_bot.url_parser import parse_direct_track_url
 
@@ -147,40 +147,24 @@ async def test_repeated_cancellation_waits_for_child_cleanup(
     assert process.returncode is not None
 
 
-async def test_direct_sdk_cancellation_retains_slot_until_thread_exits() -> None:
-    entered = threading.Event()
-    release = threading.Event()
+async def test_direct_sdk_cancellation_reaps_child_before_releasing_slot(
+    children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+) -> None:
+    processes, started = children
     direct = parse_direct_track_url("https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl")
 
-    class SDK:
-        def lookup(self, request: DirectTrackUrl) -> Track:
-            entered.set()
-            release.wait(timeout=2)
-            return Track(
-                provider=request.provider,
-                provider_id=request.track_id,
-                title="Title",
-                artist="Artist",
-                url=request.clean_url,
-                duration_seconds=180,
-                direct=True,
-            )
-
-        def close(self) -> None:
-            return None
-
-    resolver = DirectResolver(cast(SpotifyProvider, SDK()), None, parallelism=1)
+    sdk = SDKProvider(Provider.SPOTIFY)
+    resolver = DirectResolver(sdk, None, parallelism=1)
     request = asyncio.create_task(resolver.resolve(direct))
     try:
-        assert await asyncio.to_thread(entered.wait, 1)
+        await asyncio.wait_for(started.wait(), timeout=2)
         request.cancel()
         with pytest.raises(asyncio.CancelledError):
             await request
-        with pytest.raises(DirectMetadataBusy):
-            await resolver.resolve(direct)
-        assert resolver._running
+        assert processes and all(process.returncode is not None for process in processes)
+        assert not resolver._running
+        assert not resolver._slots.locked()
     finally:
-        release.set()
         await resolver.aclose()
     assert not resolver._running
 
