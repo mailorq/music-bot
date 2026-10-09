@@ -147,6 +147,28 @@ async def test_repeated_cancellation_waits_for_child_cleanup(
     assert process.returncode is not None
 
 
+async def test_shared_extractor_capacity_bounds_children_and_waiting_deadline(
+    children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+) -> None:
+    processes, _ = children
+    slots = asyncio.Semaphore(2)
+    tasks = [asyncio.create_task(run_python("test", b"", timeout=5, slots=slots)) for _ in range(2)]
+    try:
+        async with asyncio.timeout(2):
+            while len(processes) != 2:
+                await asyncio.sleep(0.01)
+        with pytest.raises(TimeoutError):
+            await run_python("test", b"", timeout=0.05, slots=slots)
+        assert len(processes) == 2 and slots.locked()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(process.returncode is not None for process in processes)
+    async with asyncio.timeout(0.1), slots:
+        pass
+
+
 async def test_direct_sdk_cancellation_reaps_child_before_releasing_slot(
     children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
 ) -> None:

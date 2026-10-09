@@ -12,7 +12,7 @@ import orjson
 from pydantic import BaseModel, ConfigDict, Field
 
 from music_bot.models import DirectTrackUrl, Provider, Track
-from music_bot.processes import run_python
+from music_bot.processes import METADATA_PROCESS_PARALLELISM, run_python
 from music_bot.provider_gate import ProviderGate, ProviderUnavailable
 from music_bot.sdk_provider import SDKProvider, SDKUnavailable
 
@@ -53,12 +53,18 @@ class DirectResolver:
         parallelism: int = 8,
         gate: ProviderGate | None = None,
         admit: Callable[[Provider], Awaitable[bool]] | None = None,
+        extractor_slots: asyncio.Semaphore | None = None,
     ) -> None:
         self._spotify = spotify
         self._soundcloud = soundcloud
         self._slots = asyncio.Semaphore(parallelism)
         self._gate = gate or ProviderGate()
         self._admit = admit
+        self._extractor_slots = (
+            extractor_slots
+            if extractor_slots is not None
+            else asyncio.Semaphore(METADATA_PROCESS_PARALLELISM)
+        )
         self._running: set[asyncio.Task[Track]] = set()
         self._closing = False
 
@@ -192,13 +198,13 @@ class DirectResolver:
             )
         raise DirectMetadataInvalid("apple lookup did not return the requested song")
 
-    @staticmethod
-    async def _extract(direct: DirectTrackUrl) -> Track:
+    async def _extract(self, direct: DirectTrackUrl) -> Track:
         try:
             output = await run_python(
                 "music_bot.direct_extract",
                 orjson.dumps(direct.model_dump(mode="json")),
                 timeout=8,
+                slots=self._extractor_slots,
             )
         except (subprocess.CalledProcessError, ValueError) as error:
             raise DirectMetadataInvalid("track metadata extraction failed") from error

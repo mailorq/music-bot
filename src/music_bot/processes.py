@@ -3,7 +3,9 @@ import shutil
 import subprocess
 import sys
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
+
+METADATA_PROCESS_PARALLELISM = 1
 
 
 def python_child(module: str) -> list[str]:
@@ -40,9 +42,13 @@ async def python_process(module: str) -> AsyncIterator[asyncio.subprocess.Proces
 
 
 async def run_python(
-    module: str, payload: bytes, timeout: float, output_limit: int = 64 * 1024
+    module: str,
+    payload: bytes,
+    timeout: float,
+    output_limit: int = 64 * 1024,
+    slots: asyncio.Semaphore | None = None,
 ) -> bytes:
-    async with asyncio.timeout(timeout):
+    async with asyncio.timeout(timeout), slots if slots is not None else nullcontext():
         async with python_process(module) as process:
             if process.stdin is None or process.stdout is None:
                 raise RuntimeError("child pipes are unavailable")

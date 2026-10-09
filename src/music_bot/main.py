@@ -41,6 +41,7 @@ from music_bot.metrics import (
     start_metrics,
 )
 from music_bot.models import Provider, SearchQuery, Track
+from music_bot.processes import METADATA_PROCESS_PARALLELISM
 from music_bot.provider_gate import ProviderGate
 from music_bot.providers import (
     BandcampAdapter,
@@ -104,11 +105,12 @@ class MusicBot:
         self.sessions, self.engine = create_async_sessions(settings.database_url)
         self._enqueue_slots = asyncio.Semaphore(8)
         self.provider_gate = ProviderGate()
+        self._extractor_slots = asyncio.Semaphore(METADATA_PROCESS_PARALLELISM)
 
         providers: list[SearchBackend] = [
             SDKProvider(Provider.YOUTUBE_MUSIC, search_timeout=settings.search_timeout_seconds),
             iTunesSearchAdapter(),
-            BandcampAdapter(),
+            BandcampAdapter(self._extractor_slots),
         ]
         direct_soundcloud: SDKProvider | None = None
         direct_spotify: SDKProvider | None = None
@@ -132,13 +134,14 @@ class MusicBot:
             direct_soundcloud,
             gate=self.provider_gate,
             admit=self._admit_provider,
+            extractor_slots=self._extractor_slots,
         )
         self.short_links = SpotifyShortResolver(gate=self.provider_gate)
         self.soundcloud_short_links = SoundcloudShortResolver(gate=self.provider_gate)
         self.search = SearchService(
             providers,
             timeout_seconds=settings.search_timeout_seconds,
-            youtube_fallback=YoutubeSearchProvider(),
+            youtube_fallback=YoutubeSearchProvider(self._extractor_slots),
             admit=self._admit_provider,
             gate=self.provider_gate,
         )

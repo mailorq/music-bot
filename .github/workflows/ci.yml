@@ -63,6 +63,13 @@ jobs:
             rabbitmq:4-management-alpine
       - run: docker run --pull=never --rm -v "$PWD/observability/alloy.alloy:/etc/alloy/config.alloy:ro" grafana/alloy:v1.19.1 validate /etc/alloy/config.alloy
       - run: docker build --tag music-bot:ci .
+      - name: sdk lifetime and resource smoke
+        run: >-
+          docker run --rm --network none --read-only --cap-drop ALL
+          --security-opt no-new-privileges --memory 512m --cpus 1 --pids-limit 128
+          --tmpfs /tmp:size=64m,mode=1777
+          --mount "type=bind,source=$PWD/loadtest,target=/loadtest,readonly"
+          --entrypoint python music-bot:ci /loadtest/sdk_runtime.py
       - run: docker run --rm --entrypoint python -e BOT_TOKEN=123456:testtoken music-bot:ci -c "import music_bot.main; import music_bot.worker"
       - name: guarded python import smoke
         run: >-
