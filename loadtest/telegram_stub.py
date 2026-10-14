@@ -1,13 +1,88 @@
 import json
 from collections import Counter, OrderedDict
 from time import time
+from typing import Literal
 
-from aiohttp import web
+from aiohttp import BodyPartReader, web
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 latest: dict[int, dict[str, str]] = {}
 latest_text: dict[int, str] = {}
 last_reply: OrderedDict[int, str] = OrderedDict()
 calls: Counter[str] = Counter()
+audio_by_chat: OrderedDict[int, int] = OrderedDict()
+audio_bytes = 0
+
+
+class AudioControl(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    mode: Literal["success", "retry", "server_error", "rejected", "malformed", "disconnect"]
+    remaining: int = Field(default=1, ge=0, le=1000)
+
+
+audio_control = AudioControl(mode="success", remaining=0)
+
+
+async def send_audio(request: web.Request) -> web.Response:
+    global audio_bytes
+    reader = await request.multipart()
+    chat_id: int | None = None
+    received = 0
+    files = 0
+    while part := await reader.next():
+        if not isinstance(part, BodyPartReader):
+            raise web.HTTPBadRequest()
+        if part.name == "audio":
+            files += 1
+            while chunk := await part.read_chunk(64 * 1024):
+                received += len(chunk)
+                if received > 50 * 1024 * 1024:
+                    raise web.HTTPRequestEntityTooLarge(
+                        max_size=50 * 1024 * 1024, actual_size=received
+                    )
+        else:
+            value = await part.read_chunk(1024)
+            if not part.at_eof():
+                raise web.HTTPBadRequest()
+            if part.name == "chat_id":
+                chat_id = int(value)
+    if chat_id is None or files != 1 or received == 0:
+        raise web.HTTPBadRequest()
+    audio_bytes += received
+    mode = audio_control.mode if audio_control.remaining > 0 else "success"
+    audio_control.remaining = max(0, audio_control.remaining - 1)
+    if mode == "retry":
+        return web.json_response({"ok": False, "parameters": {"retry_after": 1}}, status=429)
+    if mode == "server_error":
+        return web.json_response({"ok": False}, status=503)
+    if mode == "rejected":
+        return web.json_response({"ok": False}, status=403)
+    audio_by_chat[chat_id] = audio_by_chat.get(chat_id, 0) + 1
+    if len(audio_by_chat) > 4096:
+        audio_by_chat.popitem(last=False)
+    if mode == "malformed":
+        return web.Response(text="{", content_type="application/json")
+    if mode == "disconnect":
+        if request.transport is not None:
+            request.transport.abort()
+        return web.Response()
+    return web.json_response(
+        {
+            "ok": True,
+            "result": {"audio": {"file_id": f"fixture-{chat_id}-{audio_by_chat[chat_id]}"}},
+        }
+    )
+
+
+async def control(request: web.Request) -> web.Response:
+    global audio_control
+    if request.content_length is None or request.content_length > 4096:
+        raise web.HTTPBadRequest()
+    try:
+        audio_control = AudioControl.model_validate_json(await request.read())
+    except ValidationError as error:
+        raise web.HTTPBadRequest() from error
+    return web.json_response({"ok": True})
 
 
 def record_callbacks(chat_id: int, markup: str, message_text: str = "") -> None:
@@ -35,6 +110,8 @@ def take_callback(user_id: int, action: str) -> str | None:
 async def api(request: web.Request) -> web.Response:
     method = request.match_info["method"]
     calls[method] += 1
+    if method == "sendAudio":
+        return await send_audio(request)
     if method == "setWebhook":
         return web.json_response({"ok": True, "result": True})
     if method == "answerCallbackQuery":
@@ -78,7 +155,9 @@ async def health(_: web.Request) -> web.Response:
 
 
 async def stats(_: web.Request) -> web.Response:
-    return web.json_response({"calls": dict(calls)})
+    return web.json_response(
+        {"calls": dict(calls), "audio_by_chat": dict(audio_by_chat), "audio_bytes": audio_bytes}
+    )
 
 
 async def reply(request: web.Request) -> web.Response:
@@ -87,12 +166,13 @@ async def reply(request: web.Request) -> web.Response:
     return web.json_response({"text": text}, status=200 if text is not None else 404)
 
 
-app = web.Application(client_max_size=64 * 1024)
+app = web.Application(client_max_size=52 * 1024 * 1024)
 app.router.add_post("/bot{token}/{method}", api)
 app.router.add_get("/latest/{user_id}/{action}", latest_callback)
 app.router.add_get("/health", health)
 app.router.add_get("/stats", stats)
 app.router.add_get("/reply/{user_id}", reply)
+app.router.add_post("/control", control)
 
 
 if __name__ == "__main__":

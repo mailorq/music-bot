@@ -39,9 +39,20 @@ services:
 
   worker:
     profiles: [delivery]
+    command: ["python", "/loadtest/delivery_worker.py"]
     environment:
       BOT_TOKEN: 123456:testtoken
+      TELEGRAM_API_BASE_URL: http://telegram-stub:8081
+      LOAD_PREPARE_DELAY_SECONDS: ${LOAD_PREPARE_DELAY_SECONDS:-0}
+      LOAD_SEND_DELAY_SECONDS: ${LOAD_SEND_DELAY_SECONDS:-0}
+    volumes:
+      - ./loadtest/delivery_worker.py:/loadtest/delivery_worker.py:ro
+      - ./loadtest/delivery_smoke.py:/loadtest/delivery_smoke.py:ro
+      - ./loadtest/recovery_smoke.py:/loadtest/recovery_smoke.py:ro
     networks: !override [backend, loadtest]
+    depends_on:
+      telegram-stub:
+        condition: service_healthy
 
   dispatcher:
     profiles: [delivery]

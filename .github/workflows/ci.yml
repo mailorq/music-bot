@@ -39,6 +39,11 @@ jobs:
           python-version: "3.14"
           enable-cache: true
       - run: uv sync --locked --extra dev --extra loadtest
+      - name: check locked runtime dependencies
+        timeout-minutes: 5
+        run: |
+          uv export --frozen --no-dev --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/runtime-requirements.txt"
+          uvx --from pip-audit==2.10.1 pip-audit --requirement "$RUNNER_TEMP/runtime-requirements.txt" --no-deps --disable-pip --strict --timeout 10 --progress-spinner off
       - run: uv run ruff check src tests migrations loadtest
       - run: uv run ruff format --check src tests migrations loadtest
       - run: uv run mypy
@@ -274,9 +279,13 @@ jobs:
           docker compose --profile loadtest run --pull never --rm --entrypoint python dispatcher -c "from music_bot.worker import dispatch_downloads; dispatch_downloads()"
           ready=$(docker compose --profile loadtest exec -T rabbitmq rabbitmqctl list_queues -q name messages_ready | awk '$1 == "music-downloads" {print $2}')
           test "${ready:-0}" -gt 0
+      - name: verify worker delivery outcomes
+        run: |
+          docker compose --profile loadtest --profile delivery up --no-build --pull never --wait --wait-timeout 120 -d worker telegram-stub
+          docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/delivery_smoke.py
       - if: failure()
         run: |
-          docker compose --profile loadtest logs --no-color --tail=100 bot telegram-stub dispatcher beat rabbitmq
+          docker compose --profile loadtest --profile delivery logs --no-color --tail=100 bot worker telegram-stub dispatcher beat rabbitmq
           docker compose --profile loadtest exec -T postgres psql -U music -d music -Atc "select status, count(*), min(next_dispatch_at), now() from download_jobs group by status" || true
       - if: always()
-        run: docker compose --profile loadtest down --volumes --remove-orphans
+        run: docker compose --profile loadtest --profile delivery down --volumes --remove-orphans

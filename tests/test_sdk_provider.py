@@ -150,6 +150,7 @@ async def test_stuck_sdk_is_reaped_before_capacity_is_released(
     host = await gate.acquire(Provider.YOUTUBE_MUSIC, timeout=0.05)
     gate.release(host)
     if action != "shutdown":
+        await sdk.warmup()
         assert await service.search("track title", 1)
         assert len(processes) == 2
     await service.aclose()
