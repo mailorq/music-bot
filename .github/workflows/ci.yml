@@ -16,6 +16,7 @@ concurrency:
 env:
   BOT_TOKEN: 123456:testtoken
   POSTGRES_PASSWORD: test-postgres
+  POSTGRES_RUNTIME_PASSWORD: test-runtime
   RABBITMQ_PASSWORD: test-rabbit
   REDIS_RATE_PASSWORD: test-rate
   REDIS_CACHE_PASSWORD: test-cache
@@ -178,6 +179,7 @@ jobs:
       DATABASE_SYNC_URL: postgresql+psycopg://music:test-postgres@127.0.0.1:25432/music
       TEST_DATABASE_URL: postgresql+asyncpg://music:test-postgres@127.0.0.1:25432/music
       TEST_DATABASE_SYNC_URL: postgresql+psycopg://music:test-postgres@127.0.0.1:25432/music
+      TEST_DATABASE_RUNTIME_URL: postgresql+psycopg://music_runtime:test-runtime@127.0.0.1:25432/music
       TEST_REDIS_URL: redis://:test-rate@127.0.0.1:26379/15
       RABBITMQ_URL: amqp://music:test-rabbit@127.0.0.1:25672//
       TEST_RABBITMQ_URL: amqp://music:test-rabbit@127.0.0.1:25672//

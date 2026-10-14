@@ -25,8 +25,10 @@ services:
       POSTGRES_DB: music
       POSTGRES_USER: music
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set postgres password}
+      POSTGRES_RUNTIME_PASSWORD: ${POSTGRES_RUNTIME_PASSWORD:?set runtime postgres password}
     volumes:
       - postgres-data:/var/lib/postgresql
+      - ./scripts/postgres-runtime-role.sh:/docker-entrypoint-initdb.d/10-runtime-role.sh:ro
     networks: [backend]
     pids_limit: 256
     mem_limit: 1g
@@ -123,7 +125,7 @@ services:
       UPSTREAM_SEARCH_PER_SECOND: ${UPSTREAM_SEARCH_PER_SECOND:-100}
       REDIS_URL: redis://:${REDIS_RATE_PASSWORD:?set redis rate password}@redis-rate:6379/0
       CACHE_REDIS_URL: redis://:${REDIS_CACHE_PASSWORD:?set redis cache password}@redis-cache:6379/0
-      DATABASE_URL: postgresql+asyncpg://music:${POSTGRES_PASSWORD:?set postgres password}@postgres:5432/music
+      DATABASE_URL: postgresql+asyncpg://music_runtime:${POSTGRES_RUNTIME_PASSWORD:?set runtime postgres password}@postgres:5432/music
       WEBHOOK_BASE_URL: ${WEBHOOK_BASE_URL:-}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
       METRICS_PORT: 9100
@@ -151,7 +153,7 @@ services:
       - /tmp/deno:size=32m,mode=0700,uid=10001,gid=10001
     environment:
       BOT_TOKEN: ${BOT_TOKEN:?set bot token}
-      DATABASE_SYNC_URL: postgresql+psycopg://music:${POSTGRES_PASSWORD:?set postgres password}@postgres:5432/music
+      DATABASE_SYNC_URL: postgresql+psycopg://music_runtime:${POSTGRES_RUNTIME_PASSWORD:?set runtime postgres password}@postgres:5432/music
       RABBITMQ_URL: amqp://music:${RABBITMQ_PASSWORD:?set rabbitmq password}@rabbitmq:5672//
       LOG_SERVICE: worker
       DENO_DIR: /tmp/deno
@@ -168,7 +170,7 @@ services:
     <<: *app
     command: ["celery", "-A", "music_bot.worker:celery_app", "worker", "--loglevel=info", "--concurrency=1", "--queues=music-control"]
     environment:
-      DATABASE_SYNC_URL: postgresql+psycopg://music:${POSTGRES_PASSWORD:?set postgres password}@postgres:5432/music
+      DATABASE_SYNC_URL: postgresql+psycopg://music_runtime:${POSTGRES_RUNTIME_PASSWORD:?set runtime postgres password}@postgres:5432/music
       RABBITMQ_URL: amqp://music:${RABBITMQ_PASSWORD:?set rabbitmq password}@rabbitmq:5672//
       LOG_SERVICE: dispatcher
     volumes:
@@ -183,7 +185,7 @@ services:
   beat:
     <<: *app
     environment:
-      DATABASE_SYNC_URL: postgresql+psycopg://music:${POSTGRES_PASSWORD:?set postgres password}@postgres:5432/music
+      DATABASE_SYNC_URL: postgresql+psycopg://music_runtime:${POSTGRES_RUNTIME_PASSWORD:?set runtime postgres password}@postgres:5432/music
       RABBITMQ_URL: amqp://music:${RABBITMQ_PASSWORD:?set rabbitmq password}@rabbitmq:5672//
       LOG_SERVICE: beat
     command: ["celery", "-A", "music_bot.worker:celery_app", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
