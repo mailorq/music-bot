@@ -129,12 +129,12 @@ def test_spotify_provider_parses_track() -> None:
                 "tracks": {
                     "items": [
                         {
-                            "id": "spotify-id",
+                            "id": "11dFghVXANMlKmJXsNCbNl",
                             "name": "Wonderwall",
                             "artists": [{"name": "Oasis"}],
                             "album": {"images": []},
                             "external_urls": {
-                                "spotify": "https://open.spotify.com/track/spotify-id"
+                                "spotify": "https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl"
                             },
                             "duration_ms": 259000,
                         }

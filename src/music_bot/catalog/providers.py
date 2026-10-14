@@ -37,7 +37,7 @@ class _YtThumbnail(_ProviderPayload):
 
 
 class _YtSong(_ProviderPayload):
-    video_id: str = Field(alias="videoId")
+    video_id: str = Field(alias="videoId", pattern=r"^[A-Za-z0-9_-]{11}$")
     title: str
     artists: list[_YtArtist]
     thumbnails: list[_YtThumbnail] = Field(default_factory=list)
@@ -100,7 +100,7 @@ class _SpotifyUrls(_ProviderPayload):
 
 
 class _SpotifyTrack(_ProviderPayload):
-    id: str
+    id: str = Field(pattern=r"^[A-Za-z0-9]{22}$")
     name: str
     artists: list[_SpotifyArtist]
     album: _SpotifyAlbum
@@ -140,6 +140,9 @@ class SpotifyProvider:
                 parsed = _SpotifyTrack.model_validate(item)
                 if not parsed.artists or not 30_000 <= parsed.duration_ms <= 1_200_000:
                     continue
+                direct = parse_direct_track_url(parsed.external_urls.spotify)
+                if direct.provider is not self.name or direct.track_id != parsed.id:
+                    continue
                 artwork = parsed.album.images[0].url if parsed.album.images else None
                 tracks.append(
                     Track(
@@ -147,12 +150,12 @@ class SpotifyProvider:
                         provider_id=parsed.id,
                         title=parsed.name,
                         artist=", ".join(artist.name for artist in parsed.artists),
-                        url=parsed.external_urls.spotify,
+                        url=direct.clean_url,
                         artwork_url=artwork,
                         duration_seconds=parsed.duration_ms // 1000,
                     )
                 )
-            except ValidationError:
+            except ValueError:
                 continue
         return tracks
 
@@ -195,6 +198,8 @@ class SoundcloudProvider:
         tracks: list[Track] = []
         client = self._client_type(client_id=self._client_id)
         client._session.timeout = 3
+        # enforce status checks before the sdk can return an empty result on http 500
+        client._session.raise_for_status = True
         with closing(client._session):
             for item in islice(client.search_tracks(query, limit=limit), limit):
                 try:
@@ -220,14 +225,21 @@ class SoundcloudProvider:
         return tracks
 
     def lookup(self, direct: DirectTrackUrl) -> Track:
+        from curl_cffi.requests.exceptions import HTTPError
         from soundcloud.resource.track import Track as SoundcloudTrack
 
         if direct.provider is not self.name:
             raise ValueError("provider mismatch")
         client = self._client_type(client_id=self._client_id)
         client._session.timeout = 3
+        client._session.raise_for_status = True
         with closing(client._session):
-            item = client.resolve(direct.clean_url)
+            try:
+                item = client.resolve(direct.clean_url)
+            except HTTPError as error:
+                if error.response is not None and error.response.status_code == 404:
+                    raise ValueError("soundcloud track was not found") from error
+                raise
             if not isinstance(item, SoundcloudTrack):
                 raise ValueError("soundcloud url is not a track")
             try:

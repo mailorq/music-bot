@@ -45,6 +45,8 @@ class Fake:
             artist=str(self.calls), duration_seconds=180, url=self.url)]
     def lookup(self, direct):
         self.calls += 1
+        if direct.track_id == '0000000000000000000000':
+            os._exit(7)
         if direct.track_id == 'hang':
             time.sleep(60)
         return Track(provider=self.name, provider_id=direct.track_id,
@@ -162,7 +164,7 @@ async def test_broken_protocol_discards_child_and_recovers(
 ) -> None:
     processes, _ = sdk_children
     async with SDKProvider(Provider.YOUTUBE_MUSIC) as sdk:
-        with pytest.raises((ValueError, OSError)):
+        with pytest.raises(SDKUnavailable):
             await sdk.asearch(query, 1)
         assert processes[0].returncode is not None
         assert await sdk.asearch("track title", 1)
@@ -328,6 +330,24 @@ async def test_empty_readiness_frame_is_rejected_and_child_reaped(
         "music_bot.runtime.processes.python_child", lambda _: [sys.executable, "-c", code]
     )
     async with SDKProvider(Provider.YOUTUBE_MUSIC) as sdk:
-        with pytest.raises(ValueError):
+        with pytest.raises(SDKUnavailable):
             await sdk.warmup()
         assert processes[0].returncode is not None and sdk._process is None
+
+
+async def test_direct_lookup_crash_counts_as_provider_failure(
+    sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+) -> None:
+    gate = ProviderGate()
+    gate.failed(Provider.SPOTIFY)
+    sdk = SDKProvider(Provider.SPOTIFY, SecretStr("id"), SecretStr("secret"))
+    resolver = DirectResolver(sdk, None, gate=gate)
+    try:
+        with pytest.raises(DirectMetadataBusy):
+            await resolver.resolve(
+                parse_direct_track_url("https://open.spotify.com/track/0000000000000000000000")
+            )
+        assert gate._failures["spotify"] == 2
+        assert sdk_children[0][0].returncode is not None
+    finally:
+        await resolver.aclose()

@@ -106,6 +106,9 @@ class SDKProvider:
                         or response.tracks[0].url != request.direct.clean_url
                     ):
                         raise ValueError("sdk lookup identity changed")
+                except (ValueError, OSError) as error:
+                    await self._discard()
+                    raise SDKUnavailable("sdk transport or response is invalid") from error
                 except BaseException:
                     # a partial response cannot be reused by the next request
                     await self._discard()

@@ -89,8 +89,8 @@ class Track(BaseModel):
     def validate_artwork(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        parsed = urlparse(value)
         try:
+            parsed = urlparse(value)
             valid_port = parsed.port is None
         except ValueError:
             return None

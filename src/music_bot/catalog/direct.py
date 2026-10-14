@@ -206,8 +206,12 @@ class DirectResolver:
                 timeout=8,
                 slots=self._extractor_slots,
             )
-        except (subprocess.CalledProcessError, ValueError) as error:
-            raise DirectMetadataInvalid("track metadata extraction failed") from error
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 2:
+                raise DirectMetadataInvalid("track metadata is invalid") from error
+            raise DirectMetadataBusy("track extractor is unavailable") from error
+        except ValueError as error:
+            raise DirectMetadataBusy("track extractor response is invalid") from error
         track = Track.model_validate_json(output)
         if (
             not track.direct

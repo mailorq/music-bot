@@ -72,7 +72,10 @@ def extract(direct: DirectTrackUrl) -> Track:
 
 def run() -> None:
     direct = DirectTrackUrl.model_validate_json(sys.stdin.buffer.read(4097))
-    track = extract(direct)
+    try:
+        track = extract(direct)
+    except ValueError:
+        raise SystemExit(2) from None
     sys.stdout.buffer.write(orjson.dumps(track.model_dump(mode="json")))
 
 
