@@ -5,7 +5,7 @@ from time import monotonic
 import pytest
 from sqlalchemy import text
 
-from music_bot.db import create_async_sessions
+from music_bot.storage.postgres import create_async_sessions
 
 pytestmark = pytest.mark.integration
 

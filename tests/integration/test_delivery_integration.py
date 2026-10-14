@@ -9,7 +9,8 @@ import pytest
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import OperationalError
 
-from music_bot.db import (
+from music_bot.models import Provider, Track
+from music_bot.storage.postgres import (
     DownloadJob,
     claim_download,
     create_async_sessions,
@@ -20,7 +21,6 @@ from music_bot.db import (
     get_download_status,
     mark_delivery_started,
 )
-from music_bot.models import Provider, Track
 
 pytestmark = pytest.mark.integration
 
@@ -107,7 +107,7 @@ async def test_failed_post_send_commit_is_recovered_without_another_send(
     sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
     sync = create_sync_sessions(os.environ["TEST_DATABASE_SYNC_URL"])
     key = uuid.uuid4().hex
-    worker = importlib.import_module("music_bot.worker")
+    worker = importlib.import_module("music_bot.jobs.worker")
     send = MagicMock(return_value="file-id")
     notify = MagicMock()
     monkeypatch.setattr(worker, "sessions", sync)

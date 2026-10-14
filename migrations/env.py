@@ -4,7 +4,7 @@ from alembic import context
 from sqlalchemy import create_engine, pool, text
 
 from music_bot.config import DatabaseSettings
-from music_bot.db import Base
+from music_bot.storage.postgres import Base
 
 target_metadata = Base.metadata
 

@@ -5,7 +5,8 @@ import pytest
 from sqlalchemy import delete, text
 from sqlalchemy.exc import ProgrammingError
 
-from music_bot.db import (
+from music_bot.models import Provider, Track
+from music_bot.storage.postgres import (
     DownloadJob,
     claim_download,
     create_async_sessions,
@@ -14,7 +15,6 @@ from music_bot.db import (
     finish_download,
     mark_delivery_started,
 )
-from music_bot.models import Provider, Track
 
 pytestmark = pytest.mark.integration
 

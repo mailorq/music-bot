@@ -6,7 +6,7 @@ import pytest
 from redis.asyncio import Redis
 
 from music_bot.models import Provider, Track
-from music_bot.state import RateLimiter, SearchCache
+from music_bot.storage.redis import RateLimiter, SearchCache
 
 pytestmark = pytest.mark.integration
 

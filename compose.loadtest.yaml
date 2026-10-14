@@ -1,13 +1,13 @@
 services:
   bot:
-    command: ["python", "/loadtest/harness.py"]
+    command: ["python", "/loadtest/fixtures/harness.py"]
     environment:
       BOT_TOKEN: 123456:testtoken
       WEBHOOK_BASE_URL: http://bot:8080
       WEBHOOK_SECRET: loadtest_secret_0123456789abcdef
       LOG_SERVICE: bot
     volumes:
-      - ./loadtest/harness.py:/loadtest/harness.py:ro
+      - ./loadtest/fixtures/harness.py:/loadtest/fixtures/harness.py:ro
     networks: !override [backend, observability, loadtest]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=2)"]
@@ -20,7 +20,7 @@ services:
 
   telegram-stub:
     build: .
-    command: ["python", "/loadtest/telegram_stub.py"]
+    command: ["python", "/loadtest/fixtures/telegram_stub.py"]
     read_only: true
     user: "10001:10001"
     cap_drop: [ALL]
@@ -29,7 +29,7 @@ services:
     mem_limit: 256m
     cpus: 1
     volumes:
-      - ./loadtest/telegram_stub.py:/loadtest/telegram_stub.py:ro
+      - ./loadtest/fixtures/telegram_stub.py:/loadtest/fixtures/telegram_stub.py:ro
     networks: [loadtest]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/health', timeout=2)"]
@@ -39,16 +39,16 @@ services:
 
   worker:
     profiles: [delivery]
-    command: ["python", "/loadtest/delivery_worker.py"]
+    command: ["python", "/loadtest/fixtures/delivery_worker.py"]
     environment:
       BOT_TOKEN: 123456:testtoken
       TELEGRAM_API_BASE_URL: http://telegram-stub:8081
       LOAD_PREPARE_DELAY_SECONDS: ${LOAD_PREPARE_DELAY_SECONDS:-0}
       LOAD_SEND_DELAY_SECONDS: ${LOAD_SEND_DELAY_SECONDS:-0}
     volumes:
-      - ./loadtest/delivery_worker.py:/loadtest/delivery_worker.py:ro
-      - ./loadtest/delivery_smoke.py:/loadtest/delivery_smoke.py:ro
-      - ./loadtest/recovery_smoke.py:/loadtest/recovery_smoke.py:ro
+      - ./loadtest/fixtures/delivery_worker.py:/loadtest/fixtures/delivery_worker.py:ro
+      - ./loadtest/scenarios/delivery_smoke.py:/loadtest/scenarios/delivery_smoke.py:ro
+      - ./loadtest/scenarios/recovery_smoke.py:/loadtest/scenarios/recovery_smoke.py:ro
     networks: !override [backend, loadtest]
     depends_on:
       telegram-stub:

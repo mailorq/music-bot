@@ -9,8 +9,8 @@ import pytest
 from kombu import Connection
 from sqlalchemy import delete
 
-from music_bot.db import DownloadJob, create_async_sessions, enqueue_download
 from music_bot.models import Provider, Track
+from music_bot.storage.postgres import DownloadJob, create_async_sessions, enqueue_download
 
 pytestmark = pytest.mark.integration
 
@@ -28,7 +28,7 @@ async def test_dispatch_publishes_pending_job_to_rabbitmq(monkeypatch: pytest.Mo
     )
     try:
         job = await enqueue_download(sessions, request_key, 42, 42, track)
-        worker = importlib.import_module("music_bot.worker")
+        worker = importlib.import_module("music_bot.jobs.worker")
         queue_name = f"test-{uuid.uuid4().hex}"
         send_task = worker.celery_app.send_task
 

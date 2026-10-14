@@ -13,15 +13,15 @@ from tempfile import TemporaryDirectory
 
 from pydantic import SecretStr
 
-from music_bot.direct import DirectMetadataInvalid, DirectResolver
-from music_bot.models import Provider, Track
-from music_bot.sdk_provider import SDKProvider
-from music_bot.url_parser import (
+from music_bot.catalog.direct import DirectMetadataInvalid, DirectResolver
+from music_bot.catalog.sdk.provider import SDKProvider
+from music_bot.catalog.url_parser import (
     InvalidTrackUrl,
     UnsupportedTrackResource,
     parse_direct_track_url,
 )
-from music_bot.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
+from music_bot.catalog.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
+from music_bot.models import Provider, Track
 
 _DIRECT_GROUPS = (
     (
@@ -199,7 +199,7 @@ def check_bandcamp_audio(track: Track) -> Result:
     try:
         with TemporaryDirectory(prefix="music-bot-live-") as directory:
             subprocess.run(
-                [sys.executable, "-m", "music_bot.media_job", directory],
+                [sys.executable, "-m", "music_bot.media.job", directory],
                 input=track.model_dump_json().encode(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

@@ -145,7 +145,7 @@ services:
 
   worker:
     <<: *app
-    command: ["celery", "-A", "music_bot.worker:celery_app", "worker", "--loglevel=info", "--concurrency=2", "--queues=music-downloads"]
+    command: ["celery", "-A", "music_bot.jobs.worker:celery_app", "worker", "--loglevel=info", "--concurrency=2", "--queues=music-downloads"]
     cpus: 2
     mem_limit: 1g
     tmpfs:
@@ -170,7 +170,7 @@ services:
 
   dispatcher:
     <<: *app
-    command: ["celery", "-A", "music_bot.worker:celery_app", "worker", "--loglevel=info", "--concurrency=1", "--queues=music-control"]
+    command: ["celery", "-A", "music_bot.jobs.worker:celery_app", "worker", "--loglevel=info", "--concurrency=1", "--queues=music-control"]
     environment:
       DATABASE_SYNC_URL: postgresql+psycopg://music_runtime:${POSTGRES_RUNTIME_PASSWORD:?set runtime postgres password}@postgres:5432/music
       RABBITMQ_URL: amqp://music:${RABBITMQ_PASSWORD:?set rabbitmq password}@rabbitmq:5672//
@@ -190,7 +190,7 @@ services:
       DATABASE_SYNC_URL: postgresql+psycopg://music_runtime:${POSTGRES_RUNTIME_PASSWORD:?set runtime postgres password}@postgres:5432/music
       RABBITMQ_URL: amqp://music:${RABBITMQ_PASSWORD:?set rabbitmq password}@rabbitmq:5672//
       LOG_SERVICE: beat
-    command: ["celery", "-A", "music_bot.worker:celery_app", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
+    command: ["celery", "-A", "music_bot.jobs.worker:celery_app", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
     volumes:
       - app-logs:/var/log/music-bot
     networks: [backend]

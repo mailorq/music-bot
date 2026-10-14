@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import delete, select, update
 
-from music_bot.db import (
+from music_bot.models import Provider, Track
+from music_bot.storage.postgres import (
     DownloadJob,
     DownloadQueueFull,
     claim_download,
@@ -19,7 +20,6 @@ from music_bot.db import (
     purge_terminal_downloads,
     retry_dispatch,
 )
-from music_bot.models import Provider, Track
 
 pytestmark = pytest.mark.integration
 

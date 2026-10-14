@@ -75,13 +75,13 @@ jobs:
           --security-opt no-new-privileges --memory 512m --cpus 1 --pids-limit 128
           --tmpfs /tmp:size=64m,mode=1777
           --mount "type=bind,source=$PWD/loadtest,target=/loadtest,readonly"
-          --entrypoint python music-bot:ci /loadtest/sdk_runtime.py
-      - run: docker run --rm --entrypoint python -e BOT_TOKEN=123456:testtoken music-bot:ci -c "import music_bot.main; import music_bot.worker"
+          --entrypoint python music-bot:ci /loadtest/scenarios/sdk_runtime.py
+      - run: docker run --rm --entrypoint python -e BOT_TOKEN=123456:testtoken music-bot:ci -c "import music_bot.bot.main; import music_bot.jobs.worker"
       - name: guarded python import smoke
         run: >-
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges
           --entrypoint python-guard music-bot:ci
-          -c "import asyncio, sys, music_bot.direct_extract, music_bot.bandcamp_search, music_bot.youtube_search, music_bot.media_job; from music_bot.processes import run_python; assert sys.prefix == '/app/.venv' and sys.prefix != sys.base_prefix; assert asyncio.run(run_python('music_bot.models', b'', timeout=3)) == b''"
+          -c "import asyncio, sys, music_bot.catalog.direct_extract, music_bot.catalog.bandcamp_search, music_bot.catalog.youtube_search, music_bot.media.job; from music_bot.runtime.processes import run_python; assert sys.prefix == '/app/.venv' and sys.prefix != sys.base_prefix; assert asyncio.run(run_python('music_bot.models', b'', timeout=3)) == b''"
       - run: >-
           docker run --rm --entrypoint sh music-bot:ci -ec
           'deno --version && python -c "import yt_dlp_ejs" &&
@@ -157,11 +157,11 @@ jobs:
           docker compose exec -T worker sh -ec 'test "$(id -u)" = 10001 && test -w /tmp && test -w /var/log/music-bot && test ! -e /var/run/docker.sock'
           docker compose exec -T dispatcher sh -ec 'test "$(id -u)" = 10001 && test -w /tmp'
           docker compose exec -T beat sh -ec 'test "$(id -u)" = 10001 && test -w /tmp'
-          docker compose exec -T worker python -c "from music_bot.worker import celery_app; celery_app.send_task('music_bot.purge_downloads', queue='music-downloads')"
+          docker compose exec -T worker python -c "from music_bot.jobs.worker import celery_app; celery_app.send_task('music_bot.purge_downloads', queue='music-downloads')"
           for service in worker dispatcher beat; do
-            docker compose exec -T "$service" python - < loadtest/logging_smoke.py
+            docker compose exec -T "$service" python - < loadtest/scenarios/logging_smoke.py
           done
-          docker compose exec -T worker python -c "from music_bot.worker import celery_app; replies=celery_app.control.inspect(timeout=2).ping(); assert replies and len(replies)==2"
+          docker compose exec -T worker python -c "from music_bot.jobs.worker import celery_app; replies=celery_app.control.inspect(timeout=2).ping(); assert replies and len(replies)==2"
       - name: runtime failure logs
         if: failure()
         run: docker compose logs --no-color --tail=100 worker dispatcher beat migrate postgres rabbitmq
@@ -263,7 +263,7 @@ jobs:
           docker compose --profile loadtest config --format json | python3 -c 'import json,sys; assert "outbound" not in json.load(sys.stdin)["services"]["bot"]["networks"]'
       - run: docker build --tag music-bot:ci .
       - name: direct webhook smoke
-        run: docker compose --profile loadtest run --pull never --rm --entrypoint python locust /mnt/loadtest/direct_smoke.py
+        run: docker compose --profile loadtest run --pull never --rm --entrypoint python locust /mnt/loadtest/scenarios/direct_smoke.py
       - run: docker compose --profile loadtest run --pull never --rm locust
       - run: |
           active=$(docker compose --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) between 1 and 20 from download_jobs")
@@ -276,13 +276,13 @@ jobs:
           test "$duplicates" -eq 0
       - name: verify direct outbox dispatch to rabbitmq
         run: |
-          docker compose --profile loadtest run --pull never --rm --entrypoint python dispatcher -c "from music_bot.worker import dispatch_downloads; dispatch_downloads()"
+          docker compose --profile loadtest run --pull never --rm --entrypoint python dispatcher -c "from music_bot.jobs.worker import dispatch_downloads; dispatch_downloads()"
           ready=$(docker compose --profile loadtest exec -T rabbitmq rabbitmqctl list_queues -q name messages_ready | awk '$1 == "music-downloads" {print $2}')
           test "${ready:-0}" -gt 0
       - name: verify worker delivery outcomes
         run: |
           docker compose --profile loadtest --profile delivery up --no-build --pull never --wait --wait-timeout 120 -d worker telegram-stub
-          docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/delivery_smoke.py
+          docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/scenarios/delivery_smoke.py
       - if: failure()
         run: |
           docker compose --profile loadtest --profile delivery logs --no-color --tail=100 bot worker telegram-stub dispatcher beat rabbitmq
