@@ -73,6 +73,7 @@ class DownloadJob(Base):
     file_id: Mapped[str | None] = mapped_column(String(256))
     error_code: Mapped[str | None] = mapped_column(String(64))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivery_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     next_dispatch_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -179,6 +180,12 @@ def claim_download(session: Session, job_id: uuid.UUID) -> DownloadJob | None:
             return None
         if job.status == "processing" and job.lease_until is not None and job.lease_until > now:
             return None
+        if job.delivery_started_at is not None:
+            job.status = "failed"
+            job.error_code = "delivery_unknown"
+            job.lease_until = None
+            job.updated_at = now
+            return job
         if job.attempts >= 3:
             job.status = "failed"
             job.error_code = "attempt_limit"
@@ -192,9 +199,33 @@ def claim_download(session: Session, job_id: uuid.UUID) -> DownloadJob | None:
     return job
 
 
+def mark_delivery_started(session: Session, job_id: uuid.UUID, attempt: int) -> None:
+    now = datetime.now(UTC)
+    with session.begin():
+        job = session.get(DownloadJob, job_id, with_for_update=True)
+        if (
+            job is None
+            or job.status != "processing"
+            or job.attempts != attempt
+            or job.lease_until is None
+            or job.lease_until <= now
+            or job.delivery_started_at is not None
+        ):
+            raise RuntimeError("download claim expired")
+        job.delivery_started_at = now
+        job.updated_at = now
+
+
 def finish_download(session: Session, job_id: uuid.UUID, attempt: int, file_id: str) -> None:
     with session.begin():
         job = session.get(DownloadJob, job_id, with_for_update=True)
+        if (
+            job is not None
+            and job.status == "sent"
+            and job.attempts == attempt
+            and job.file_id == file_id
+        ):
+            return
         if job is None or job.status != "processing" or job.attempts != attempt:
             raise RuntimeError("download claim expired")
         job.status = "sent"
@@ -221,6 +252,7 @@ def fail_download(
         job.lease_until = None
         job.updated_at = datetime.now(UTC)
         if retry and retry_delay_seconds is not None:
+            job.delivery_started_at = None
             job.available_at = job.updated_at + timedelta(seconds=retry_delay_seconds)
             job.next_dispatch_at = job.available_at
         return retry

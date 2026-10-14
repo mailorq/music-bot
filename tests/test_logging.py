@@ -82,7 +82,7 @@ def test_telegram_token_is_absent_from_audio_and_failure_logs(
     monkeypatch.setattr(
         worker.httpx,
         "Client",
-        lambda timeout: real_client(timeout=timeout, transport=transport),
+        lambda **kwargs: real_client(transport=transport, **kwargs),
     )
     path = tmp_path / "track.mp3"
     path.write_bytes(b"sample")

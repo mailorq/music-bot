@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,6 +15,32 @@ class DatabaseSettings(BaseSettings):
 class WorkerSettings(DatabaseSettings):
     bot_token: SecretStr | None = None
     rabbitmq_url: str = "amqp://guest:guest@localhost:5672//"
+    telegram_api_base_url: str = "https://api.telegram.org"
+    telegram_timeout_seconds: float = Field(default=120, ge=1, le=120)
+
+    @field_validator("telegram_api_base_url")
+    @classmethod
+    def validate_telegram_origin(cls, value: str) -> str:
+        parsed = urlsplit(value)
+        if (
+            len(value) > 2048
+            or any(character.isspace() or ord(character) < 32 for character in value)
+            or parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or "%" in parsed.netloc
+            or "\\" in value
+        ):
+            raise ValueError("telegram api endpoint must be an http origin")
+        try:
+            _ = parsed.port
+        except ValueError as error:
+            raise ValueError("invalid telegram api port") from error
+        return value.rstrip("/")
 
 
 class Settings(DatabaseSettings):

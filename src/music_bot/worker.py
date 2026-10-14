@@ -17,7 +17,8 @@ from celery.signals import (
 )
 from celery.utils.log import get_multiprocessing_logger
 from kombu.exceptions import OperationalError
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from music_bot.config import WorkerSettings
 from music_bot.db import (
@@ -26,6 +27,7 @@ from music_bot.db import (
     due_downloads,
     fail_download,
     finish_download,
+    mark_delivery_started,
     purge_terminal_downloads,
     retry_dispatch,
 )
@@ -102,7 +104,8 @@ def _required_token() -> str:
 
 
 class _TelegramAudio(BaseModel):
-    file_id: str
+    model_config = ConfigDict(strict=True)
+    file_id: str = Field(min_length=1, max_length=256)
 
 
 class _TelegramMessage(BaseModel):
@@ -110,6 +113,7 @@ class _TelegramMessage(BaseModel):
 
 
 class _TelegramResponse(BaseModel):
+    model_config = ConfigDict(strict=True)
     ok: bool
     result: _TelegramMessage
 
@@ -120,39 +124,65 @@ class RetryableDeliveryError(Exception):
         super().__init__("telegram delivery is temporarily unavailable")
 
 
+class DeliveryUnknownError(Exception):
+    pass
+
+
+def _telegram_url(method: str) -> str:
+    return f"{settings.telegram_api_base_url}/bot{_required_token()}/{method}"
+
+
 def _send_audio(chat_id: int, track: Track, path: Path) -> str:
-    url = f"https://api.telegram.org/bot{_required_token()}/sendAudio"
-    with httpx.Client(timeout=120) as client, path.open("rb") as audio:
-        response = client.post(
-            url,
+    with (
+        httpx.Client(timeout=settings.telegram_timeout_seconds, trust_env=False) as client,
+        path.open("rb") as audio,
+        client.stream(
+            "POST",
+            _telegram_url("sendAudio"),
             data={"chat_id": str(chat_id), "title": track.title, "performer": track.artist},
             files={"audio": ("track.mp3", audio, "audio/mpeg")},
-        )
-    if response.status_code == 429 or response.status_code >= 500:
+        ) as response,
+    ):
+        transient = response.status_code == 429 or response.status_code >= 500
+        if not transient:
+            response.raise_for_status()
+        body = bytearray()
+        for chunk in response.iter_bytes(chunk_size=4096):
+            body.extend(chunk)
+            if len(body) > 64 * 1024:
+                if transient:
+                    raise RetryableDeliveryError(15)
+                raise DeliveryUnknownError("telegram response is too large")
+    if transient:
         delay = 15
         if response.status_code == 429:
             try:
-                retry_after = response.json().get("parameters", {}).get("retry_after")
+                retry_after = orjson.loads(body).get("parameters", {}).get("retry_after")
                 if isinstance(retry_after, int) and not isinstance(retry_after, bool):
                     delay = min(max(retry_after, 1), 300)
             except ValueError, AttributeError:
                 pass
         raise RetryableDeliveryError(delay)
-    response.raise_for_status()
     try:
-        parsed = _TelegramResponse.model_validate(response.json())
+        parsed = _TelegramResponse.model_validate_json(body)
     except (ValidationError, ValueError) as error:
-        raise RuntimeError("invalid telegram response") from error
+        raise DeliveryUnknownError("invalid telegram response") from error
     if not parsed.ok:
-        raise RuntimeError("telegram rejected audio")
+        raise DeliveryUnknownError("telegram response did not confirm audio")
     return parsed.result.audio.file_id
 
 
 def _notify_failure(chat_id: int) -> None:
-    url = f"https://api.telegram.org/bot{_required_token()}/sendMessage"
     try:
-        with httpx.Client(timeout=10) as client:
-            client.post(url, data={"chat_id": str(chat_id), "text": "не удалось подготовить mp3"})
+        with (
+            httpx.Client(timeout=10, trust_env=False) as client,
+            client.stream(
+                "POST",
+                _telegram_url("sendMessage"),
+                data={"chat_id": str(chat_id), "text": "не удалось подготовить mp3"},
+            ) as response,
+        ):
+            response.raise_for_status()
     except httpx.HTTPError:
         logger.warning("download failure notification failed")
 
@@ -180,12 +210,15 @@ def run_download(job_id: str) -> None:
     if job is None:
         return
     if job.status == "failed":
-        _notify_failure(job.chat_id)
+        if job.error_code != "delivery_unknown":
+            _notify_failure(job.chat_id)
         return
     try:
         track = Track.model_validate_json(orjson.dumps(job.track_data))
         with TemporaryDirectory(prefix=f"music-bot-{os.getpid()}-") as directory:
             path = _prepare_mp3(track, Path(directory))
+            with sessions() as session:
+                mark_delivery_started(session, parsed_id, job.attempts)
             file_id = _send_audio(job.chat_id, track, path)
     except RetryableDeliveryError as error:
         with sessions() as session:
@@ -207,7 +240,16 @@ def run_download(job_id: str) -> None:
         if not retrying:
             _notify_failure(job.chat_id)
         return
-    except httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError:
+    except (
+        httpx.ReadTimeout,
+        httpx.WriteTimeout,
+        httpx.ReadError,
+        httpx.WriteError,
+        httpx.CloseError,
+        httpx.RemoteProtocolError,
+        httpx.DecodingError,
+        DeliveryUnknownError,
+    ):
         logger.warning("telegram delivery result unknown", extra={"job_id": job_id})
         with sessions() as session:
             fail_download(session, parsed_id, job.attempts, "delivery_unknown")
@@ -221,8 +263,14 @@ def run_download(job_id: str) -> None:
             fail_download(session, parsed_id, job.attempts, type(error).__name__[:64])
         _notify_failure(job.chat_id)
         return
-    with sessions() as session:
-        finish_download(session, parsed_id, job.attempts, file_id)
+    for _ in range(2):
+        try:
+            with sessions() as session:
+                finish_download(session, parsed_id, job.attempts, file_id)
+            return
+        except SQLAlchemyError:
+            logger.warning("delivery status persistence failed", extra={"job_id": job_id})
+    logger.error("confirmed delivery requires reconciliation", extra={"job_id": job_id})
 
 
 def dispatch_downloads() -> None:
@@ -230,7 +278,14 @@ def dispatch_downloads() -> None:
         ids = due_downloads(session)
     for job_id in ids:
         try:
-            celery_app.send_task("music_bot.download", args=[str(job_id)], expires=125)
+            celery_app.send_task(
+                "music_bot.download",
+                args=[str(job_id)],
+                expires=125,
+                retry=False,
+                timeout=3,
+                confirm_timeout=3,
+            )
         except (OperationalError, OSError) as error:
             logger.error(
                 "download dispatch failed",

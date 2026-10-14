@@ -27,3 +27,27 @@ def test_database_and_beat_settings_do_not_require_bot_token(
     monkeypatch.delenv("BOT_TOKEN", raising=False)
     assert DatabaseSettings().database_sync_url.startswith("postgresql+psycopg://")
     assert WorkerSettings().bot_token is None
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://user:pass@host",
+        "https://host/path",
+        "https://host?x=1",
+        "https://host#fragment",
+        "https://host:99999",
+        "file:///tmp/x",
+        "https://host\\evil",
+        "https://host\n",
+    ],
+)
+def test_telegram_api_rejects_non_origin_settings(origin: str) -> None:
+    with pytest.raises(ValidationError):
+        WorkerSettings(telegram_api_base_url=origin)
+
+
+def test_local_telegram_api_origin_is_operator_configured() -> None:
+    assert WorkerSettings(
+        telegram_api_base_url="http://telegram-stub:8081/"
+    ).telegram_api_base_url == ("http://telegram-stub:8081")

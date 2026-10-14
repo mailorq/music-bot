@@ -1,5 +1,7 @@
 import importlib
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,9 +38,13 @@ def test_worker_sends_mp3_and_reads_file_id(
         def json(self) -> dict[str, Any]:
             return {"ok": True, "result": {"audio": {"file_id": "telegram-file-id"}}}
 
+        def iter_bytes(self, chunk_size: int) -> Iterator[bytes]:
+            yield b'{"ok":true,"result":{"audio":{"file_id":"telegram-file-id"}}}'
+
     class FakeClient:
-        def __init__(self, timeout: int) -> None:
+        def __init__(self, timeout: int, trust_env: bool) -> None:
             assert timeout == 120
+            assert not trust_env
 
         def __enter__(self) -> FakeClient:
             return self
@@ -53,6 +59,10 @@ def test_worker_sends_mp3_and_reads_file_id(
             assert files["audio"][2] == "audio/mpeg"
             assert files["audio"][1].read() == b"mp3-data"
             return FakeResponse()
+
+        @contextmanager
+        def stream(self, method: str, url: str, **kwargs: Any) -> Iterator[FakeResponse]:
+            yield self.post(url, **kwargs)
 
     monkeypatch.setattr(worker.httpx, "Client", FakeClient)
 
@@ -81,8 +91,11 @@ def test_telegram_429_schedules_bounded_retry(
         def json(self) -> dict[str, Any]:
             return {"parameters": {"retry_after": 900}}
 
+        def iter_bytes(self, chunk_size: int) -> Iterator[bytes]:
+            yield b'{"parameters":{"retry_after":900}}'
+
     class FakeClient:
-        def __init__(self, timeout: int) -> None:
+        def __init__(self, timeout: int, trust_env: bool) -> None:
             pass
 
         def __enter__(self) -> FakeClient:
@@ -93,6 +106,10 @@ def test_telegram_429_schedules_bounded_retry(
 
         def post(self, url: str, data: dict[str, str], files: dict[str, Any]) -> FakeResponse:
             return FakeResponse()
+
+        @contextmanager
+        def stream(self, method: str, url: str, **kwargs: Any) -> Iterator[FakeResponse]:
+            yield self.post(url, **kwargs)
 
     monkeypatch.setattr(worker.httpx, "Client", FakeClient)
     with pytest.raises(worker.RetryableDeliveryError) as error:
