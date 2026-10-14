@@ -156,6 +156,8 @@ services:
       DATABASE_SYNC_URL: postgresql+psycopg://music_runtime:${POSTGRES_RUNTIME_PASSWORD:?set runtime postgres password}@postgres:5432/music
       RABBITMQ_URL: amqp://music:${RABBITMQ_PASSWORD:?set rabbitmq password}@rabbitmq:5672//
       LOG_SERVICE: worker
+      TELEGRAM_API_BASE_URL: ${TELEGRAM_API_BASE_URL:-https://api.telegram.org}
+      TELEGRAM_TIMEOUT_SECONDS: ${TELEGRAM_TIMEOUT_SECONDS:-120}
       DENO_DIR: /tmp/deno
     volumes:
       - app-logs:/var/log/music-bot

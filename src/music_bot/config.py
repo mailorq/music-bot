@@ -32,6 +32,8 @@ class WorkerSettings(DatabaseSettings):
             or parsed.path not in {"", "/"}
             or parsed.query
             or parsed.fragment
+            or "?" in value
+            or "#" in value
             or "%" in parsed.netloc
             or "\\" in value
         ):

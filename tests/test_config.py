@@ -36,6 +36,8 @@ def test_database_and_beat_settings_do_not_require_bot_token(
         "https://host/path",
         "https://host?x=1",
         "https://host#fragment",
+        "https://host?",
+        "https://host#",
         "https://host:99999",
         "file:///tmp/x",
         "https://host\\evil",
