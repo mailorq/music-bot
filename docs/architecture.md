@@ -34,9 +34,13 @@ YouTube Music, Spotify and SoundCloud have one guarded persistent SDK process ea
 
 Cancellation kills, drains and reaps before locks or provider capacity are released. One bot-owned metadata slot bounds transient Bandcamp/YouTube/direct extractor overlap in the 512 MiB bot. These child processes share UID, environment and cgroup; they provide lifetime isolation, not separate security privileges.
 
+HTTP failures and broken SDK transport are operational failures for the shared host circuit. Explicit invalid-track replies remain semantic rejections. Flat YouTube fallback entries supply validated single-video identities without per-video expansion. Full extraction belongs to the downloader. Spotify/iTunes audio candidates must also match catalog duration within five seconds or two percent, whichever is greater; duration is checked again after full extraction.
+
 ## input and network
 
 Canonical direct URLs are HTTPS single-track paths with exact hosts, no explicit port, credentials or fragments. Playlist/tracking fields are discarded. Apple display slugs are validated and discarded. Unknown/non-track input does not invoke providers. Spotify short links use one fixed oEmbed call; SoundCloud uses one HEAD and parses Location without fetching the target.
+
+The exact mobile host `m.soundcloud.com` uses the same public artist/track path rules as the canonical host and is normalized before provider lookup. Extra private path segments, sets and suffix lookalikes are rejected. Shorts paths and arbitrary Bandcamp custom domains are outside the supported URL contract.
 
 Provider libraries can resolve/follow downstream destinations outside the ingress parser. Strict denial of private, loopback and link-local egress requires a deployment network policy that preserves provider/CDN access. The configurable Telegram API origin is operator-owned; user input cannot select it. Worker HTTP disables environment proxies and redirects.
 
@@ -65,4 +69,4 @@ Higher throughput needs declared workloads, provider agreements, real download m
 
 Unit tests cover schemas, cancellation, cleanup, protocol identity, callbacks and ambiguous delivery. Integration tests exercise actual PostgreSQL locks, runtime privileges, Redis Lua and RabbitMQ publication. Container checks exercise guarded imports, prefork consumers, codecs and a local Telegram API.
 
-The fixture worker replaces external extraction with generated audio, retaining actual encoding, Celery, outbox, DB transitions, temporary cleanup and HTTP delivery. Hot/cold Locust profiles use deterministic catalog responses. Neither surface certifies live catalog availability, full yt-dlp throughput, platform quotas or long-run memory behavior. Operations are described in [operations.md](operations.md).
+The fixture worker replaces external extraction with generated audio, retaining actual encoding, Celery, outbox, DB transitions, temporary cleanup and HTTP delivery. Hot/cold Locust profiles use deterministic catalog responses while retaining shared provider gates and Redis admission quotas. Busy and queue-backpressure replies are recorded separately; an empty deterministic catalog is a test failure. Neither surface certifies live catalog availability, full yt-dlp throughput, platform quotas or long-run memory behavior. Operations are described in [operations.md](operations.md).

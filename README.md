@@ -1,6 +1,6 @@
 # music bot
 
-Telegram bot for catalog search and direct single-track links from YouTube Music, YouTube, Spotify, Apple Music, SoundCloud and Bandcamp. Search results provide open-track and download-MP3 actions. Direct links create a download job without a result session. Spotify and iTunes supply metadata; audio is matched on YouTube by artist and title. Output is MP3 with available artwork, 30-1200 seconds and at most 50 MiB.
+Telegram bot for catalog search and direct single-track links from YouTube Music, YouTube, Spotify, Apple Music, SoundCloud and Bandcamp. Search results provide open-track and download-MP3 actions. Direct links create a download job without a result session. Spotify and iTunes supply metadata; audio is matched on YouTube by artist, title and duration. Output is MP3 with available artwork, 30-1200 seconds and at most 50 MiB.
 
 ## Architecture
 
@@ -45,7 +45,7 @@ One Compose host contains one bot, two media slots and single datastore instance
 | Infra | Docker Compose, ffmpeg/libmp3lame, Deno/EJS, Prometheus, Grafana, Loki, Alloy |
 | Quality | pytest, Ruff, strict mypy, Alembic, Locust, GitHub Actions |
 
-SoundCloud uses an unofficial frontend API. Bandcamp public search is undocumented. Provider availability, credentials and platform quotas constrain catalog results. Artist/title matching cannot prove recording identity and may reject valid variants. The keyless iTunes API has no documented ISRC field; ISRC remains optional.
+SoundCloud uses an unofficial frontend API. Bandcamp public search is undocumented. Provider availability, credentials and platform quotas constrain catalog results. Artist/title matching with a duration tolerance of five seconds or two percent, whichever is greater, cannot prove recording identity and may reject valid variants. The keyless iTunes API has no documented ISRC field; ISRC remains optional.
 
 ## Security
 
@@ -71,6 +71,8 @@ Redis Lua reservations spend download quotas atomically. Replayed request keys s
 
 Each synchronous SDK has one persistent child and executes one operation at a time. Local startup has a ten-second budget; search has four seconds and SDK direct lookup eight seconds. Timeout/cancellation reaps the child before capacity is reused. Bandcamp, YouTube fallback and direct extractors share one metadata slot. Raw SDK response allocations remain subject to the bot cgroup.
 
+Provider HTTP errors, child transport failures and extractor failures count toward circuit opening. A valid empty response and a confirmed invalid track remain separate outcomes. YouTube fallback reads flat search entries without expanding each video; the downloader performs full extraction before fetching audio.
+
 ### Input and uploads
 
 Title queries contain 2-100 validated characters; emoji, controls, unsupported whitespace, compatibility characters and URL entities do not enter search. URLs contain at most 2048 characters and eight query fields. Track DTOs are strict, reject extra fields and enforce 30-1200 seconds.
@@ -82,10 +84,10 @@ Direct input requires HTTPS, exact approved hosts, no credentials, explicit port
 | YouTube Music / YouTube | `watch?v=<11-character id>` on music, www, bare or mobile hosts; `youtu.be/<id>` |
 | Spotify | `/track/<22-character id>`, optional `/intl-xx/`; `spotify.link/<id>` after fixed oEmbed validation |
 | Apple Music | `/{country}/song/[slug/]{id}`; album path requires `?i={song id}` |
-| SoundCloud | Public artist/track path; `on.soundcloud.com` requires one canonical-track HEAD redirect |
+| SoundCloud | Public artist/track path on bare, `www` or `m` hosts, normalized to `soundcloud.com`; `on.soundcloud.com` requires one canonical-track HEAD redirect |
 | Bandcamp | `{artist}.bandcamp.com/track/<slug>` |
 
-Short-link calls have two-second deadlines and do not follow arbitrary redirects. Spotify oEmbed responses are bounded to 16 KiB. Apple HTTP responses are bounded to 64 KiB. Provider identity and playlist-shaped extractor results are checked before media work. Shorts, sets, private tracks and arbitrary Bandcamp custom domains are outside the contract.
+Short-link calls have two-second deadlines and do not follow arbitrary redirects. Spotify oEmbed responses are bounded to 16 KiB. Apple HTTP responses are bounded to 64 KiB. Provider identity and playlist-shaped extractor results are checked before media work. Shorts links, sets, private tracks and arbitrary Bandcamp custom domains are outside the contract.
 
 The media child has a 450-second wall deadline; Celery has a 600-second hard limit. Source, MP3 and artwork limits are 100 MiB, 50 MiB and 2 MiB. ffmpeg accepts local file/pipe protocols for conversion. Artwork failure permits an audio-only output.
 
@@ -121,7 +123,7 @@ A crash between the marker commit and POST can leave an unsent track unknown. Th
 
 | Where | Problem | Solution | Trade-off |
 |---|---|---|---|
-| Metadata/audio | Spotify and iTunes expose metadata for this integration | Match artist/title against YouTube | Recording identity is not guaranteed |
+| Metadata/audio | Spotify and iTunes expose metadata for this integration | Match artist/title and bounded duration difference against YouTube | Recording identity is not guaranteed |
 | Provider runtime | Synchronous SDKs can outlive caller cancellation | Persistent guarded children with strict bounded IPC | Child startup and one-call serialization limit throughput |
 | Job admission | Concurrent replay and overload | Redis reservation plus PostgreSQL advisory admission lock | Durable admissions serialize at the configured 20-per-second cap |
 | Dispatch | Database and broker do not share a transaction | Job row outbox, publisher confirms and repeated due dispatch | At-least-once messages and delayed recovery |
@@ -188,11 +190,13 @@ uv run pytest -q -m "not integration"
 
 Integration requires PostgreSQL, Redis and RabbitMQ. Set `TEST_DATABASE_URL`, `TEST_DATABASE_SYNC_URL`, `TEST_DATABASE_RUNTIME_URL`, `TEST_REDIS_URL`, `TEST_RABBITMQ_URL` and matching worker URLs. Apply `alembic upgrade head`, then run `uv run pytest -q -m integration`. CI builds the packaged image, tests actual imports through the native guard, MP3 codecs, SDK lifecycle/resource bounds and prefork task consumption.
 
-Live checks are opt-in: `uv run python loadtest/live_sources.py --output tmp/live-sources.json`. The script checks URL forms and direct metadata; catalog search requires separate provider cases. Missing credentials are skipped and do not certify an integration. `--download-bandcamp` prepares the public sample through the production downloader.
+Live checks are opt-in: `uv run python loadtest/live_sources.py --output tmp/live-sources.json`. The script checks URL forms and direct metadata. `--catalog-search` exercises each configured catalog and the YouTube fallback adapter. Spotify and SoundCloud credentials come from the normal environment or `.env`; missing credentials are skipped and do not certify an integration.
+
+`--download-providers bandcamp youtube_music itunes` prepares public samples through the production downloader and verifies MP3 codec, duration, title/artist tags and temporary-directory cleanup. The report records whether artwork is embedded. ffmpeg and ffprobe are required; the production image includes both. `--download-bandcamp` selects only the Bandcamp sample. These checks make real external requests and do not send files to a real Telegram user.
 
 ## Load testing
 
-Use the isolated Compose overlay with deterministic providers and a Telegram stub. `LOAD_PROFILE=hot` or `cold` selects query reuse. Delivery profile runs real Celery/outbox transitions and ffmpeg fixture conversion; it does not measure live yt-dlp downloads or provider quotas.
+Use the isolated Compose overlay with deterministic providers and a Telegram stub. `LOAD_PROFILE=hot` or `cold` selects query reuse. Shared provider gates and admission checks, including the iTunes four-second interval, remain active. Delivery profile runs real Celery/outbox transitions and ffmpeg fixture conversion; synthetic catalogs do not reproduce external latency, availability or quotas enforced by the platforms.
 
 ```text
 docker compose --env-file loadtest/.env.example -p music-bot-loadtest -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --build --rm locust

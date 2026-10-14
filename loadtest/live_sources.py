@@ -1,7 +1,6 @@
 import argparse
 import asyncio
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -14,6 +13,13 @@ from tempfile import TemporaryDirectory
 from pydantic import SecretStr
 
 from music_bot.catalog.direct import DirectMetadataInvalid, DirectResolver
+from music_bot.catalog.providers import (
+    BandcampAdapter,
+    SearchBackend,
+    YoutubeSearchProvider,
+    iTunesSearchAdapter,
+)
+from music_bot.catalog.sdk.protocol import SDKName
 from music_bot.catalog.sdk.provider import SDKProvider
 from music_bot.catalog.url_parser import (
     InvalidTrackUrl,
@@ -21,6 +27,7 @@ from music_bot.catalog.url_parser import (
     parse_direct_track_url,
 )
 from music_bot.catalog.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
+from music_bot.config import Settings
 from music_bot.models import Provider, Track
 
 _DIRECT_GROUPS = (
@@ -72,6 +79,7 @@ _DIRECT_GROUPS = (
         (
             "https://soundcloud.com/k92label/noah-tauber-first-light-k92-u100",
             "https://www.soundcloud.com/k92label/noah-tauber-first-light-k92-u100?si=share",
+            "https://m.soundcloud.com/k92label/noah-tauber-first-light-k92-u100?si=share",
         ),
     ),
     (
@@ -98,7 +106,7 @@ _REJECTED = (
 type Result = dict[str, str | int | bool | None]
 
 
-async def check_sources() -> tuple[list[Result], Track | None]:
+async def check_sources() -> tuple[list[Result], dict[Provider, Track]]:
     results: list[Result] = []
     for url in _REJECTED:
         try:
@@ -108,16 +116,17 @@ async def check_sources() -> tuple[list[Result], Track | None]:
         else:
             results.append({"phase": "boundary", "url": url, "status": "failed"})
 
-    spotify_id, spotify_secret = os.getenv("SPOTIFY_CLIENT_ID"), os.getenv("SPOTIFY_CLIENT_SECRET")
-    soundcloud_id = os.getenv("SOUNDCLOUD_CLIENT_ID")
+    settings = Settings(bot_token="123456:testtoken")
+    spotify_id, spotify_secret = settings.spotify_client_id, settings.spotify_client_secret
+    soundcloud_id = settings.soundcloud_client_id
     resolver = DirectResolver(
-        SDKProvider(Provider.SPOTIFY, SecretStr(spotify_id), SecretStr(spotify_secret))
+        SDKProvider(Provider.SPOTIFY, spotify_id, spotify_secret)
         if spotify_id and spotify_secret
         else None,
-        SDKProvider(Provider.SOUNDCLOUD, SecretStr(soundcloud_id)) if soundcloud_id else None,
+        SDKProvider(Provider.SOUNDCLOUD, soundcloud_id) if soundcloud_id else None,
     )
     targets = {}
-    bandcamp: Track | None = None
+    tracks: dict[Provider, Track] = {}
     try:
         for provider, identifier, urls in _DIRECT_GROUPS:
             for url in urls:
@@ -179,8 +188,7 @@ async def check_sources() -> tuple[list[Result], Track | None]:
                     duration_seconds=track.duration_seconds,
                     artwork=track.artwork_url is not None,
                 )
-                if track.provider is Provider.BANDCAMP:
-                    bandcamp = track
+                tracks.setdefault(track.provider, track)
             except Exception as error:
                 result.update(status="failed", error=type(error).__name__)
             result["elapsed_ms"] = round((time.monotonic() - started) * 1000)
@@ -188,10 +196,10 @@ async def check_sources() -> tuple[list[Result], Track | None]:
             await asyncio.sleep(4)
     finally:
         await resolver.aclose()
-    return results, bandcamp
+    return results, tracks
 
 
-def check_bandcamp_audio(track: Track) -> Result:
+def check_audio(track: Track) -> Result:
     result: Result = {"phase": "mp3", "url": track.url}
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         return {**result, "status": "skipped", "reason": "missing ffmpeg or ffprobe"}
@@ -213,7 +221,7 @@ def check_bandcamp_audio(track: Track) -> Result:
                     "-v",
                     "error",
                     "-show_entries",
-                    "stream=codec_type:stream_disposition=attached_pic:format_tags=title,artist",
+                    "stream=codec_type,codec_name:stream_disposition=attached_pic:format=duration:format_tags=title,artist",
                     "-of",
                     "json",
                     str(Path(directory) / "track.mp3"),
@@ -224,6 +232,12 @@ def check_bandcamp_audio(track: Track) -> Result:
                 timeout=15,
             )
             media = json.loads(probe.stdout)
+            audio = [s for s in media.get("streams", []) if s.get("codec_type") == "audio"]
+            duration = float(media.get("format", {}).get("duration", 0))
+            if len(audio) != 1 or audio[0].get("codec_name") != "mp3" or not 30 <= duration <= 1200:
+                raise ValueError("unexpected audio format or duration")
+            result["duration_seconds"] = round(duration)
+            result["artwork_expected"] = track.artwork_url is not None
             result["cover"] = any(
                 stream.get("disposition", {}).get("attached_pic") == 1
                 for stream in media.get("streams", [])
@@ -240,20 +254,82 @@ def check_bandcamp_audio(track: Track) -> Result:
     return result
 
 
+async def check_catalogs() -> list[Result]:
+    settings = Settings(bot_token="123456:testtoken")
+    results: list[Result] = []
+    providers: list[SearchBackend] = [
+        SDKProvider(Provider.YOUTUBE_MUSIC),
+        iTunesSearchAdapter(),
+        BandcampAdapter(),
+        YoutubeSearchProvider(),
+    ]
+    credentials: tuple[tuple[SDKName, SecretStr | None, SecretStr | None], ...] = (
+        (Provider.SPOTIFY, settings.spotify_client_id, settings.spotify_client_secret),
+        (Provider.SOUNDCLOUD, settings.soundcloud_client_id, None),
+    )
+    for name, client_id, secret in credentials:
+        if client_id is not None and (name is not Provider.SPOTIFY or secret is not None):
+            providers.append(SDKProvider(name, client_id, secret))
+        else:
+            results.append(
+                {
+                    "phase": "search",
+                    "provider": name.value,
+                    "status": "skipped",
+                    "reason": "missing credentials",
+                }
+            )
+    for provider in providers:
+        query = (
+            "Kevin MacLeod Wholesome"
+            if provider.name is Provider.BANDCAMP
+            else "Rick Astley Never Gonna Give You Up"
+        )
+        result: Result = {"phase": "search", "provider": provider.name.value, "query": query}
+        started = time.monotonic()
+        try:
+            if isinstance(provider, SDKProvider):
+                await provider.warmup()
+            tracks = await provider.asearch(query, 3)
+            result.update(status="passed" if tracks else "failed", count=len(tracks))
+            if tracks:
+                result.update(title=tracks[0].title, artist=tracks[0].artist)
+        except Exception as error:
+            result.update(status="failed", error=type(error).__name__)
+        finally:
+            if isinstance(provider, SDKProvider):
+                await provider.aclose()
+        result["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+        results.append(result)
+        await asyncio.sleep(4)
+    return results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=Path("tmp/live-sources.json"))
     parser.add_argument("--download-bandcamp", action="store_true")
+    parser.add_argument("--catalog-search", action="store_true")
+    parser.add_argument(
+        "--download-providers",
+        nargs="*",
+        choices=["youtube_music", "youtube", "itunes", "bandcamp"],
+        default=[],
+    )
     args = parser.parse_args()
-    results, bandcamp = asyncio.run(check_sources())
-    if args.download_bandcamp:
+    results, tracks = asyncio.run(check_sources())
+    if args.catalog_search:
+        results.extend(asyncio.run(check_catalogs()))
+    downloads = set(args.download_providers) | ({"bandcamp"} if args.download_bandcamp else set())
+    for provider in sorted(downloads):
         results.append(
-            check_bandcamp_audio(bandcamp)
-            if bandcamp is not None
+            check_audio(tracks[Provider(provider)])
+            if Provider(provider) in tracks
             else {
                 "phase": "mp3",
                 "status": "skipped",
-                "reason": "missing Bandcamp metadata",
+                "provider": provider,
+                "reason": "missing metadata",
             }
         )
     summary = {
