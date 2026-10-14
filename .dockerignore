@@ -5,6 +5,15 @@
 .env.*
 !.env.example
 tmp
+.agents
+.codex
+agents.md
+AGENTS.md
+docs/audit.md
+docs/verification
+docs/release-scope.md
+docs/live-links.md
+*.log
 __pycache__
 .pytest_cache
 .mypy_cache
