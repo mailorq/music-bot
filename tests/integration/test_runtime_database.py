@@ -43,6 +43,8 @@ async def test_runtime_role_can_process_jobs_without_schema_or_cluster_privilege
             assert privileges == (False, False, False)
         with runtime() as session, pytest.raises(ProgrammingError):
             session.execute(text("create table public.forbidden_runtime_table (id int)"))
+        with runtime() as session, pytest.raises(ProgrammingError):
+            session.execute(text("update alembic_version set version_num = version_num"))
         with runtime() as session:
             claimed = claim_download(session, job.id)
         assert claimed is not None
