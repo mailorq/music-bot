@@ -109,7 +109,7 @@ Redacted log snapshots enter a nonblocking queue of 1024 records. One writer own
 |---|---|---|
 | `music_bot.dispatch_downloads` | `music-control` (4 messages) | Beat every second |
 | `music_bot.purge_downloads` | `music-control` | Beat every 10 seconds; terminal retention 7 days |
-| `music_bot.download` | `music-downloads` (128 messages) | Due outbox rows |
+| `music_bot.media.download` | `music-downloads` (128 messages) | Due outbox rows |
 
 Dispatch commits a 120-second republish deadline before publishing with confirms. Socket writes and confirms have three-second timeouts. A five-second POSIX deadline bounds the complete publication, including connection and declarations; failed connections close without a broker handshake. Synchronous publisher retries are disabled; outbox recovery schedules a five-second retry. Beat rebuilds its scheduling heap after an interrupted tick. Media messages expire after 125 seconds. Durable messages, late acknowledgements and prefetch 1 support broker handoff; PostgreSQL row locks and attempt fencing suppress concurrent duplicate processing.
 
@@ -132,12 +132,27 @@ A crash between the marker commit and POST can leave an unsent track unknown. Th
 ## Repository layout
 
 ```text
-src/music_bot/      ingress, DTOs, providers, SDK IPC, quotas, jobs and media
+src/music_bot/
+  config.py        runtime settings
+  models.py        shared validated track and request DTOs
+  bot/             Telegram handlers, lifecycle and message views
+  catalog/         search, metadata adapters and URL validation
+    sdk/           guarded provider client, IPC protocol and child entry point
+  storage/         PostgreSQL jobs and Redis quotas, cache and sessions
+  jobs/            Celery tasks, queues and bounded publication
+  media/           downloading, conversion and media child entry point
+  runtime/         process management, structured logging and metrics
+tests/
+  unit/            tests grouped by application package
+  integration/     real PostgreSQL, Redis and RabbitMQ checks
+loadtest/
+  fixtures/        deterministic catalogs, Telegram stub and fixture worker
+  scenarios/       direct flow, delivery, recovery and runtime checks
+  locustfile.py    load workload
+  live_sources.py  opt-in live provider checks
 migrations/        PostgreSQL schema
 scripts/           PostgreSQL role provisioning
 native/            Linux child-process guard
-loadtest/          Telegram stub, fixture worker, Locust and live checks
-tests/             unit and datastore integration coverage
 observability/     Prometheus, Grafana, Loki and Alloy configuration
 docs/              current architecture and operating procedures
 .github/           quality, integration and container gates
@@ -182,7 +197,7 @@ Use the isolated Compose overlay with deterministic providers and a Telegram stu
 ```text
 docker compose --env-file loadtest/.env.example -p music-bot-loadtest -f compose.yaml -f compose.loadtest.yaml --profile loadtest run --build --rm locust
 docker compose --env-file loadtest/.env.example -p music-bot-loadtest -f compose.yaml -f compose.loadtest.yaml --profile loadtest --profile delivery up --build -d bot worker dispatcher beat telegram-stub
-docker compose --env-file loadtest/.env.example -p music-bot-loadtest -f compose.yaml -f compose.loadtest.yaml --profile loadtest --profile delivery exec -T worker python /loadtest/delivery_smoke.py
+docker compose --env-file loadtest/.env.example -p music-bot-loadtest -f compose.yaml -f compose.loadtest.yaml --profile loadtest --profile delivery exec -T worker python /loadtest/scenarios/delivery_smoke.py
 ```
 
 Only remove volumes belonging to the disposable test project. Record webhook latency separately from stub polling, accepted jobs separately from backpressure, completed media, queue delay, RSS/CPU, tmpfs, pool use and dependency faults. Two media slots complete at most `2 / mean complete-job seconds` jobs per second. The 15,000 RPS figure is outside the current single-host capacity contract. Rust/PyO3 or gRPC requires profiling that shows a CPU or service boundary they can improve.

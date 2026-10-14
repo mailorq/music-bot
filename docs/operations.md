@@ -69,7 +69,7 @@ Reversing the delivery-marker migration drops recovery information. Before downg
 
 ## isolated verification
 
-Use a unique disposable Compose project and test-only credentials. Unit/integration gates, local Telegram outcomes, worker death and broker restart are separate checks. `loadtest/recovery_smoke.py expire` advances only the specified test row's lease; never run it against production.
+Use a unique disposable Compose project and test-only credentials. Unit/integration gates, local Telegram outcomes, worker death and broker restart are separate checks. `loadtest/scenarios/recovery_smoke.py expire` advances only the specified test row's lease; never run it against production.
 
 The fixture worker generates bounded audio with ffmpeg and retains actual Celery, outbox, DB and HTTP delivery. `LOAD_PREPARE_DELAY_SECONDS` and `LOAD_SEND_DELAY_SECONDS` introduce bounded delays only in this test wrapper. The stub exposes outcome controls only on the internal test network. No test wrapper is part of the packaged application entry point.
 

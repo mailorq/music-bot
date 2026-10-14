@@ -4,6 +4,8 @@
 
 The bot owns Telegram ingress, strict DTOs, search result sessions and admission. Provider metadata runs through bounded HTTP or guarded child processes. PostgreSQL owns job state; RabbitMQ transports identifiers. Workers own temporary media and Telegram delivery. There is no remotely deployed provider RPC service.
 
+`bot` composes catalog, storage and runtime clients for Telegram handlers. `catalog` owns provider integrations, URL parsing and SDK IPC; `media` owns stream extraction and conversion. `storage` owns PostgreSQL and Redis access. `jobs` composes storage, media and bounded broker publication for Celery. `runtime` owns processes, logging and metrics. Shared settings and DTOs remain at the package root. Package initializers do not create clients or start processes.
+
 ## data and dispatch
 
 `download_jobs` stores a unique request key, track snapshot, user/chat, status, attempt, retry availability, dispatch deadline, processing lease, delivery-start marker, result file ID and terminal error code. Indexes serve status/dispatch, status/created and status/updated queries. Job status is pending, processing, sent or failed.
