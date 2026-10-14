@@ -17,6 +17,7 @@ from music_bot.db import (
     enqueue_download,
     fail_download,
     finish_download,
+    get_download_status,
     mark_delivery_started,
 )
 from music_bot.models import Provider, Track
@@ -57,6 +58,7 @@ async def test_expired_started_delivery_is_not_sent_again(attempts: int) -> None
             recovered = claim_download(session, job.id)
         assert recovered is not None and recovered.status == "failed"
         assert recovered.error_code == "delivery_unknown"
+        assert await get_download_status(sessions, key) == "delivery_unknown"
         assert recovered.attempts == attempts
         with sync() as session:
             assert claim_download(session, job.id) is None

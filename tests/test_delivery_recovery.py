@@ -1,5 +1,6 @@
 import importlib
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -43,7 +44,12 @@ def test_ambiguous_send_never_notifies_failure_or_resends(
 ) -> None:
     worker = importlib.import_module("music_bot.worker")
     job = MagicMock(
-        status="processing", attempts=1, chat_id=42, track_data=_track().model_dump(mode="json")
+        status="processing",
+        attempts=1,
+        chat_id=42,
+        track_data=_track().model_dump(mode="json"),
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
     )
     marker = MagicMock()
     failed = MagicMock()
@@ -66,7 +72,12 @@ def test_ambiguous_send_never_notifies_failure_or_resends(
 def test_uncommitted_delivery_marker_prevents_network_send(monkeypatch: pytest.MonkeyPatch) -> None:
     worker = importlib.import_module("music_bot.worker")
     job = MagicMock(
-        status="processing", attempts=1, chat_id=42, track_data=_track().model_dump(mode="json")
+        status="processing",
+        attempts=1,
+        chat_id=42,
+        track_data=_track().model_dump(mode="json"),
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
     )
     send = MagicMock()
     monkeypatch.setattr(worker, "sessions", MagicMock())
@@ -87,7 +98,12 @@ def test_post_send_database_failure_retries_only_persistence(
 ) -> None:
     worker = importlib.import_module("music_bot.worker")
     job = MagicMock(
-        status="processing", attempts=1, chat_id=42, track_data=_track().model_dump(mode="json")
+        status="processing",
+        attempts=1,
+        chat_id=42,
+        track_data=_track().model_dump(mode="json"),
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
     )
     send = MagicMock(return_value="file-id")
     finish = MagicMock(side_effect=OperationalError("commit", {}, None))

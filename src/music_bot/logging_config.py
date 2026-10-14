@@ -20,6 +20,7 @@ from music_bot.metrics import LOG_DROPPED, LOG_SINK_ERRORS
 _QUEUE_SIZE = 1024
 _SHUTDOWN_SECONDS = 2.0
 _METRICS_PID = os.getpid()
+_LOG_FIELDS = ("provider", "error_type", "job_id", "queue_wait_seconds", "duration_seconds")
 
 
 def _count_drop(reason: str) -> None:
@@ -40,7 +41,7 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
-        for field in ("provider", "error_type", "job_id"):
+        for field in _LOG_FIELDS:
             value = getattr(record, field, None)
             if value is not None:
                 payload[field] = str(value)
@@ -76,7 +77,7 @@ class _LogQueueHandler(QueueHandler):
             None,
         )
         prepared.created = record.created
-        for field in ("provider", "error_type", "job_id"):
+        for field in _LOG_FIELDS:
             value = getattr(record, field, None)
             if value is not None:
                 setattr(prepared, field, clean(str(value), 128))

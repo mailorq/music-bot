@@ -14,11 +14,18 @@ def create_celery(broker_url: str) -> Celery:
         accept_content=["json"],
         task_serializer="json",
         task_default_delivery_mode="persistent",
+        task_publish_retry=False,
         task_time_limit=DOWNLOAD_TASK_TIME_LIMIT_SECONDS,
         broker_connection_retry_on_startup=True,
         broker_connection_timeout=3,
-        broker_connection_max_retries=1,
-        broker_transport_options={"confirm_publish": True},
+        broker_connection_max_retries=0,
+        broker_transport_options={
+            "confirm_publish": True,
+            "read_timeout": 3,
+            "write_timeout": 3,
+            "max_retries": 0,
+        },
+        beat_scheduler="music_bot.publication:BoundedScheduler",
         task_default_queue="music-downloads",
         task_queues=(
             Queue(

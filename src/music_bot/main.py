@@ -416,6 +416,7 @@ class MusicBot:
                     ),
                     "pending": "задание уже принято",
                     "processing": "задание уже обрабатывается",
+                    "delivery_unknown": "статус отправки неизвестен. проверь чат перед повтором",
                 }
                 await message.answer(status_text[existing])
                 return
@@ -456,6 +457,8 @@ class MusicBot:
                         else "загрузка не удалась. повтори поиск"
                     )
                     if job.status == "failed"
+                    else "статус отправки неизвестен. проверь чат перед повтором"
+                    if job.status == "delivery_unknown"
                     else "задание уже принято"
                 )
         except DownloadQueueFull:
@@ -547,7 +550,7 @@ class MusicBot:
                 await cast(Awaitable[bool], self.cache_redis.ping())
                 async with self.engine.connect() as connection:
                     await connection.execute(sql_text("select 1"))
-            except RedisError, SQLAlchemyError:
+            except RedisError, SQLAlchemyError, TimeoutError:
                 raise web.HTTPServiceUnavailable() from None
             return web.Response(text="ok")
 

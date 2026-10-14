@@ -1,6 +1,6 @@
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol, cast
 
 from sqlalchemy import (
     BigInteger,
@@ -9,8 +9,10 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    case,
     create_engine,
     delete,
+    event,
     func,
     select,
     text,
@@ -25,6 +27,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.pool import ConnectionPoolEntry
 
 from music_bot.config import DOWNLOAD_TASK_TIME_LIMIT_SECONDS
 from music_bot.models import Track
@@ -80,6 +83,21 @@ class DownloadJob(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class _TerminableConnection(Protocol):
+    def terminate(self) -> None: ...
+
+
+def _abort_invalidated_connection(
+    dbapi_connection: object,
+    connection_record: ConnectionPoolEntry,
+    exception: BaseException | None,
+) -> None:
+    # an invalidated asyncpg connection must not wait for cancellation on an unavailable server
+    driver = connection_record.driver_connection
+    if driver is not None:
+        cast(_TerminableConnection, driver).terminate()
+
+
 def create_async_sessions(url: str) -> tuple[async_sessionmaker[AsyncSession], AsyncEngine]:
     engine = create_async_engine(
         url,
@@ -89,6 +107,7 @@ def create_async_sessions(url: str) -> tuple[async_sessionmaker[AsyncSession], A
         pool_timeout=1,
         connect_args={"timeout": 3, "command_timeout": 3},
     )
+    event.listen(engine.sync_engine, "invalidate", _abort_invalidated_connection)
     return async_sessionmaker(engine, expire_on_commit=False), engine
 
 
@@ -139,7 +158,12 @@ async def enqueue_download(
                 select(DownloadJob).where(DownloadJob.request_key == request_key)
             )
             if existing is not None:
-                return EnqueuedDownload(existing.id, existing.status, False)
+                status = (
+                    "delivery_unknown"
+                    if existing.error_code == "delivery_unknown"
+                    else existing.status
+                )
+                return EnqueuedDownload(existing.id, status, False)
             active = DownloadJob.status.in_(("pending", "processing"))
             if dedupe_active_track:
                 duplicate = await session.scalar(
@@ -320,5 +344,10 @@ async def get_download_status(
 ) -> str | None:
     async with sessions() as session:
         return await session.scalar(
-            select(DownloadJob.status).where(DownloadJob.request_key == request_key)
+            select(
+                case(
+                    (DownloadJob.error_code == "delivery_unknown", "delivery_unknown"),
+                    else_=DownloadJob.status,
+                )
+            ).where(DownloadJob.request_key == request_key)
         )

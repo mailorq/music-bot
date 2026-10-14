@@ -6,6 +6,7 @@ import subprocess
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
+from time import monotonic
 
 import httpx
 import orjson
@@ -34,6 +35,7 @@ from music_bot.db import (
 from music_bot.logging_config import configure_logging, shutdown_logging
 from music_bot.models import Track
 from music_bot.processes import python_child
+from music_bot.publication import publisher_connection
 from music_bot.queue import create_celery
 
 logger = logging.getLogger(__name__)
@@ -203,6 +205,7 @@ def _prepare_mp3(track: Track, directory: Path) -> Path:
 
 
 def run_download(job_id: str) -> None:
+    started = monotonic()
     _cleanup_orphaned_downloads()
     parsed_id = uuid.UUID(job_id)
     with sessions() as session:
@@ -213,6 +216,13 @@ def run_download(job_id: str) -> None:
         if job.error_code != "delivery_unknown":
             _notify_failure(job.chat_id)
         return
+    logger.info(
+        "download claimed",
+        extra={
+            "job_id": job_id,
+            "queue_wait_seconds": max(0, (job.updated_at - job.created_at).total_seconds()),
+        },
+    )
     try:
         track = Track.model_validate_json(orjson.dumps(job.track_data))
         with TemporaryDirectory(prefix=f"music-bot-{os.getpid()}-") as directory:
@@ -267,6 +277,9 @@ def run_download(job_id: str) -> None:
         try:
             with sessions() as session:
                 finish_download(session, parsed_id, job.attempts, file_id)
+            logger.info(
+                "download sent", extra={"job_id": job_id, "duration_seconds": monotonic() - started}
+            )
             return
         except SQLAlchemyError:
             logger.warning("delivery status persistence failed", extra={"job_id": job_id})
@@ -278,14 +291,16 @@ def dispatch_downloads() -> None:
         ids = due_downloads(session)
     for job_id in ids:
         try:
-            celery_app.send_task(
-                "music_bot.download",
-                args=[str(job_id)],
-                expires=125,
-                retry=False,
-                timeout=3,
-                confirm_timeout=3,
-            )
+            with publisher_connection(celery_app) as connection:
+                celery_app.send_task(
+                    "music_bot.download",
+                    args=[str(job_id)],
+                    connection=connection,
+                    expires=125,
+                    retry=False,
+                    timeout=3,
+                    confirm_timeout=3,
+                )
         except (OperationalError, OSError) as error:
             logger.error(
                 "download dispatch failed",

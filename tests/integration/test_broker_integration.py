@@ -40,7 +40,7 @@ async def test_dispatch_publishes_pending_job_to_rabbitmq(monkeypatch: pytest.Mo
 
         monkeypatch.setattr(worker.celery_app, "send_task", send_to_test_queue)
 
-        await asyncio.to_thread(worker.dispatch_downloads)
+        worker.dispatch_downloads()
 
         def read_message() -> tuple[str, str]:
             with Connection(os.environ["TEST_RABBITMQ_URL"]) as connection:

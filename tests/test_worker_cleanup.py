@@ -3,6 +3,7 @@ import subprocess
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -64,7 +65,12 @@ def test_conversion_timeout_fails_job_and_removes_temporary_files(
         worker,
         "claim_download",
         lambda *args: SimpleNamespace(
-            status="processing", attempts=1, chat_id=42, track_data=track.model_dump(mode="json")
+            status="processing",
+            attempts=1,
+            chat_id=42,
+            track_data=track.model_dump(mode="json"),
+            created_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
         ),
     )
     monkeypatch.setattr(worker, "_prepare_mp3", prepare)

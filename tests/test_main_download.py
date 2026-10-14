@@ -19,6 +19,22 @@ class FakeMessage:
         self.replies.append(text)
 
 
+async def test_unknown_delivery_reports_uncertainty_without_retry_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = main.MusicBot.__new__(main.MusicBot)
+    app.sessions = object()
+    app._enqueue_slots = asyncio.Semaphore(1)
+
+    async def unknown(*args: object) -> str:
+        return "delivery_unknown"
+
+    monkeypatch.setattr(main, "get_download_status", unknown)
+    message = FakeMessage()
+    await app._schedule_download(message, 42, "abcdefghijkl", 0, _track())
+    assert message.replies == ["статус отправки неизвестен. проверь чат перед повтором"]
+
+
 def _track() -> Track:
     return Track(
         provider=Provider.YOUTUBE_MUSIC,
