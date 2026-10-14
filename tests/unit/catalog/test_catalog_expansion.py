@@ -178,10 +178,13 @@ async def test_youtube_fallback_starts_before_slow_provider_finishes() -> None:
     await service.aclose()
 
 
-def test_youtube_fallback_parses_bounded_results(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("invalid_duration", [29, 1201, None, True, float("nan"), 10**1000])
+def test_youtube_fallback_parses_bounded_results(
+    monkeypatch: pytest.MonkeyPatch, invalid_duration: object
+) -> None:
     class FakeYdl:
         def __init__(self, options: dict[str, Any]) -> None:
-            pass
+            assert options["extract_flat"] == "in_playlist"
 
         def __enter__(self) -> FakeYdl:
             return self
@@ -194,18 +197,19 @@ def test_youtube_fallback_parses_bounded_results(monkeypatch: pytest.MonkeyPatch
             return {
                 "entries": [
                     {
+                        "id": "shortshort1",
+                        "title": "Invalid",
+                        "uploader": "Artist",
+                        "duration": invalid_duration,
+                        "url": "https://www.youtube.com/watch?v=shortshort1",
+                    },
+                    {
                         "id": "abcdefghijk",
                         "title": "Live",
                         "uploader": "Artist",
                         "duration": 1200,
-                        "webpage_url": "https://www.youtube.com/watch?v=abcdefghijk",
-                    },
-                    {
-                        "id": "shortshort1",
-                        "title": "Short",
-                        "uploader": "Artist",
-                        "duration": 29,
-                        "webpage_url": "https://www.youtube.com/watch?v=shortshort1",
+                        "url": "https://www.youtube.com/watch?v=abcdefghijk",
+                        "thumbnails": [{"url": "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"}],
                     },
                 ]
             }
@@ -214,3 +218,51 @@ def test_youtube_fallback_parses_bounded_results(monkeypatch: pytest.MonkeyPatch
     tracks = youtube_search("live", 2)
     assert len(tracks) == 1
     assert tracks[0].provider is Provider.YOUTUBE
+    assert tracks[0].provider_id == "abcdefghijk"
+    assert tracks[0].artwork_url == "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"
+
+
+def test_youtube_flat_search_does_not_expand_each_video(monkeypatch: pytest.MonkeyPatch) -> None:
+    from yt_dlp import YoutubeDL
+    from yt_dlp.extractor.youtube import YoutubeSearchIE
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("search must not expand individual videos")
+
+    with YoutubeDL({"extract_flat": "in_playlist", "quiet": True}) as ydl:
+        entry = YoutubeSearchIE(ydl)._extract_video(
+            {
+                "videoId": "abcdefghijk",
+                "title": {"simpleText": "Song"},
+                "lengthText": {"simpleText": "3:00"},
+                "ownerText": {"simpleText": "Artist"},
+                "thumbnail": {
+                    "thumbnails": [{"url": "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"}]
+                },
+            }
+        )
+        playlist = {"_type": "playlist", "id": "query", "title": "query", "entries": [entry]}
+        ydl.add_default_extra_info(playlist, YoutubeSearchIE(ydl), "ytsearch1:Song")
+        monkeypatch.setattr(ydl, "extract_info", forbidden)
+        payload = ydl.process_ie_result(playlist, download=False)
+
+    class SearchResult:
+        def __init__(self, options: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> SearchResult:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, *args: object, **kwargs: object) -> dict[str, Any]:
+            return payload
+
+    monkeypatch.setattr("music_bot.catalog.youtube_search.YoutubeDL", SearchResult)
+    tracks = youtube_search("Song", 1)
+    assert len(tracks) == 1
+    assert tracks[0].url == "https://www.youtube.com/watch?v=abcdefghijk"
+    assert tracks[0].duration_seconds == 180
+    assert tracks[0].artist == "Artist"
+    assert tracks[0].artwork_url == "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"

@@ -191,7 +191,7 @@ def parse_direct_track_url(value: str) -> DirectTrackUrl:
             raise UnsupportedTrackResource("apple resource is not a track")
         raise InvalidTrackUrl("invalid apple track path")
 
-    if host in {"soundcloud.com", "www.soundcloud.com"}:
+    if host in {"soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"}:
         matched = _SOUNDCLOUD_TRACK.fullmatch(parsed.path)
         if matched is None or matched.group(2).lower() in {
             "sets",

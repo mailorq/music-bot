@@ -17,7 +17,13 @@ class _Request(BaseModel):
 
 
 def search(query: str, limit: int) -> list[Track]:
-    options = {"quiet": True, "no_warnings": True, "socket_timeout": 3, "retries": 0}
+    options = {
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 3,
+        "retries": 0,
+        "extract_flat": "in_playlist",
+    }
     with YoutubeDL(options) as ydl:
         payload = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
     if not isinstance(payload, dict) or not isinstance(payload.get("entries"), list):
@@ -27,21 +33,34 @@ def search(query: str, limit: int) -> list[Track]:
         if not isinstance(item, dict):
             continue
         duration = item.get("duration")
-        url = item.get("webpage_url")
+        url = item.get("webpage_url") or item.get("url")
         identifier = item.get("id")
         if (
             isinstance(duration, bool)
             or not isinstance(duration, (int, float))
-            or not math.isfinite(duration)
             or not 30 <= duration <= 1200
+            or not math.isfinite(duration)
             or not isinstance(url, str)
             or not isinstance(identifier, str)
+            or item.get("is_live")
+            or item.get("live_status") in {"is_live", "is_upcoming"}
         ):
             continue
         try:
             direct = parse_direct_track_url(url)
             if direct.provider is not Provider.YOUTUBE or direct.track_id != identifier:
                 continue
+            thumbnails = item.get("thumbnails")
+            artwork = item.get("thumbnail")
+            if not isinstance(artwork, str) and isinstance(thumbnails, list):
+                artwork = next(
+                    (
+                        thumbnail["url"]
+                        for thumbnail in reversed(thumbnails)
+                        if isinstance(thumbnail, dict) and isinstance(thumbnail.get("url"), str)
+                    ),
+                    None,
+                )
             tracks.append(
                 Track(
                     provider=Provider.YOUTUBE,
@@ -49,7 +68,7 @@ def search(query: str, limit: int) -> list[Track]:
                     title=item["title"],
                     artist=item["uploader"],
                     url=direct.clean_url,
-                    artwork_url=item.get("thumbnail"),
+                    artwork_url=artwork,
                     duration_seconds=int(duration),
                 )
             )
