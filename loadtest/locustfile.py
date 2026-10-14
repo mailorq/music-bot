@@ -57,7 +57,7 @@ class BotUser(HttpUser):
             else:
                 response.failure(f"unexpected status {response.status_code}")
 
-    def _callback_data(self, user_id: int, action: str, source: str | None = None) -> str:
+    def _callback_data(self, user_id: int, action: str, source: str | None = None) -> str | None:
         for attempt in range(10):
             with self.client.get(
                 f"http://telegram-stub:8081/latest/{user_id}/{action}",
@@ -72,12 +72,34 @@ class BotUser(HttpUser):
                     response.success()
                     return str(response.json()["data"])
                 if response.status_code == 404:
-                    if attempt == 9:
-                        response.failure(f"{action} callback was not captured")
-                    else:
-                        response.success()
+                    response.success()
                 else:
                     response.failure(f"unexpected status {response.status_code}")
+            with self.client.get(
+                f"http://telegram-stub:8081/reply/{user_id}",
+                name="stub/search-reply",
+                catch_response=True,
+                timeout=2,
+            ) as response:
+                if (
+                    response.status_code == 200
+                    and response.json()["text"] == "поиск загружен. попробуй немного позже"
+                ):
+                    response.request_meta["name"] = "stub/search-provider-busy"
+                    response.success()
+                    return None
+                if response.status_code == 200 and response.json()["text"] == (
+                    "ничего не найдено или источники временно недоступны"
+                ):
+                    response.request_meta["name"] = "stub/search-empty"
+                    response.failure("deterministic catalog returned no result")
+                    raise RuntimeError("deterministic catalog returned no result")
+                if response.status_code not in (200, 404):
+                    response.failure(f"unexpected status {response.status_code}")
+                elif attempt == 9:
+                    response.failure(f"{action} callback was not captured")
+                else:
+                    response.success()
             time.sleep(0.1)
         raise RuntimeError(f"{action} callback was not captured")
 
@@ -121,6 +143,8 @@ class BotUser(HttpUser):
         user_id = next_id()
         self._webhook(_message_update(user_id, "Oasis Wonderwall"), "search/before-download")
         download = self._callback_data(user_id, "download")
+        if download is None:
+            return
         payload = _callback_update(user_id, download)
         self._webhook(payload, "download/first")
         self._webhook(payload, "download/replay")
@@ -161,6 +185,9 @@ class BotUser(HttpUser):
                         response.success()
                     elif body == "очередь загрузки занята. попробуй позже":
                         response.request_meta["name"] = "stub/direct-backpressure"
+                        response.success()
+                    elif body == "источник временно занят. попробуй позже":
+                        response.request_meta["name"] = "stub/direct-provider-busy"
                         response.success()
                     else:
                         response.failure(f"unexpected direct reply: {body}")

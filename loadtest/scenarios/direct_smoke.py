@@ -83,6 +83,7 @@ def main() -> None:
         "https://music.apple.com/us/song/example/987654",
         "https://soundcloud.com/artist/example-track",
         "https://on.soundcloud.com/AbC123?utm=share",
+        "https://m.soundcloud.com/artist/example-track?utm_source=clipboard",
         "https://artist.bandcamp.com/track/example-track",
         "https://open.spotify.com/intl-fr/track/0HNYNlw8qpQl0tIV6eDiJm?si=share",
         "https://music.apple.com/jp/song/1549485434",
@@ -92,6 +93,8 @@ def main() -> None:
         "https://music.apple.com/jp/album/%E5%A4%9C%E3%81%AB/1549485242?i=1549485434&uo=4",
     )
     for index, url in enumerate(accepted, start=8):
+        if "music.apple.com" in url:
+            time.sleep(4.1)
         user_id = first + index
         assert webhook(user_id, url) == 200
         assert reply(user_id) == "задание принято. mp3 придет после обработки"

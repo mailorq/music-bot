@@ -50,8 +50,8 @@ class SyntheticProvider:
         ][:limit]
 
 
-class SyntheticDirectResolver:
-    async def resolve(self, direct: DirectTrackUrl) -> Track:
+class SyntheticDirectResolver(DirectResolver):
+    async def _resolve(self, direct: DirectTrackUrl) -> Track:
         return Track(
             provider=direct.provider,
             provider_id=direct.track_id,
@@ -61,9 +61,6 @@ class SyntheticDirectResolver:
             url=direct.clean_url,
             direct=True,
         )
-
-    async def aclose(self) -> None:
-        return None
 
 
 class SyntheticShortResolver:
@@ -95,8 +92,12 @@ def run() -> None:
         ],
         youtube_fallback=SyntheticProvider(Provider.YOUTUBE),
         timeout_seconds=2,
+        gate=app.provider_gate,
+        admit=app._admit_provider,
     )
-    app.direct = cast(DirectResolver, SyntheticDirectResolver())
+    app.direct = SyntheticDirectResolver(
+        None, None, gate=app.provider_gate, admit=app._admit_provider
+    )
     app.short_links = cast(SpotifyShortResolver, SyntheticShortResolver())
     app.soundcloud_short_links = cast(SoundcloudShortResolver, SyntheticSoundcloudShortResolver())
     app.run_webhook()
