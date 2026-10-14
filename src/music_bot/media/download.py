@@ -67,6 +67,10 @@ class Mp3Downloader:
                     raise DownloadError("track exceeds duration limit")
                 if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}:
                     raise DownloadError("live audio is not supported")
+                if track.provider in {Provider.SPOTIFY, Provider.ITUNES} and abs(
+                    duration - track.duration_seconds
+                ) > max(5, track.duration_seconds * 0.02):
+                    raise DownloadError("audio source duration differs from catalog")
                 webpage_url = info.get("webpage_url")
                 if not isinstance(webpage_url, str) or not self._valid_source_url(
                     track, webpage_url
@@ -301,6 +305,15 @@ class Mp3Downloader:
         if not matches:
             raise DownloadError("no matching audio source")
         for item in matches:
+            duration = item.get("duration")
+            if (
+                isinstance(duration, bool)
+                or not isinstance(duration, (int, float))
+                or not _MIN_AUDIO_SECONDS <= duration <= _MAX_AUDIO_SECONDS
+                or not math.isfinite(duration)
+                or abs(duration - track.duration_seconds) > max(5, track.duration_seconds * 0.02)
+            ):
+                continue
             webpage_url = item.get("webpage_url")
             if isinstance(webpage_url, str) and self._valid_source_url(track, webpage_url):
                 return webpage_url

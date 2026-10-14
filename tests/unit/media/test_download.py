@@ -24,6 +24,40 @@ def _track(provider: Provider = Provider.YOUTUBE_MUSIC) -> Track:
     )
 
 
+@pytest.mark.parametrize("wrong_duration", [60, None, True, float("nan"), 1201, 10**1000])
+def test_catalog_audio_skips_duration_mismatch(
+    monkeypatch: pytest.MonkeyPatch, wrong_duration: object
+) -> None:
+    class FakeYdl:
+        def __init__(self, options: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> FakeYdl:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def extract_info(self, url: str, download: bool) -> dict[str, object]:
+            return {
+                "entries": [
+                    {
+                        "title": "Oasis Wonderwall",
+                        "duration": wrong_duration,
+                        "webpage_url": "https://www.youtube.com/watch?v=abcdefghijk",
+                    },
+                    {
+                        "title": "Oasis Wonderwall",
+                        "duration": 259,
+                        "webpage_url": "https://www.youtube.com/watch?v=ZrOKjDZOtkA",
+                    },
+                ]
+            }
+
+    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
+    assert download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY)).endswith("ZrOKjDZOtkA")
+
+
 @pytest.mark.parametrize(("probed_duration", "valid"), [(259, True), (10, False)])
 def test_download_uses_native_mp3_encoder(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, probed_duration: int, valid: bool
@@ -219,6 +253,7 @@ def test_spotify_source_accepts_exact_title_with_presentation_terms(
                 "entries": [
                     {
                         "title": "Oasis Wonderwall (Official Audio)",
+                        "duration": 259,
                         "webpage_url": "https://www.youtube.com/watch?v=sample",
                     }
                 ]
@@ -250,6 +285,7 @@ def test_spotify_source_skips_matching_result_without_valid_url(
                     {"title": "Oasis Wonderwall"},
                     {
                         "title": "Oasis Wonderwall Official Audio",
+                        "duration": 259,
                         "webpage_url": "https://www.youtube.com/watch?v=sample",
                     },
                 ]
