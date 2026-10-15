@@ -61,7 +61,14 @@ def test_empty_deterministic_catalog_is_a_failure() -> None:
 
 
 @pytest.mark.parametrize(
-    "scenario", ["cached_search", "catalog_routes", "replay_download", "direct_track"]
+    "scenario",
+    [
+        "cached_search",
+        "catalog_routes",
+        "replay_download",
+        "direct_track",
+        "reject_untrusted_direct_url",
+    ],
 )
 def test_rejected_webhook_does_not_poll_telegram(scenario: str) -> None:
     def forbidden(*args: object, **kwargs: object) -> None:

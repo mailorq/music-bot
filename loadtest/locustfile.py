@@ -208,12 +208,13 @@ class BotUser(HttpUser):
     @tag("direct", "security")
     def reject_untrusted_direct_url(self) -> None:
         user_id = next_id()
-        self._webhook(
+        if not self._webhook(
             _message_update(
                 user_id, "https://open.spotify.com.evil.com/track/11dFghVXANMlKmJXsNCbNl"
             ),
             "direct/rejected",
-        )
+        ):
+            return
         with self.client.get(
             f"http://telegram-stub:8081/reply/{user_id}",
             name="stub/rejected-reply",
