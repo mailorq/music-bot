@@ -58,3 +58,18 @@ def test_empty_deterministic_catalog_is_a_failure() -> None:
         BotUser._callback_data(user, 1, "download")
     assert responses[-1].errors == ["deterministic catalog returned no result"]
     assert responses[-1].request_meta["name"] == "stub/search-empty"
+
+
+@pytest.mark.parametrize(
+    "scenario", ["cached_search", "catalog_routes", "replay_download", "direct_track"]
+)
+def test_rejected_webhook_does_not_poll_telegram(scenario: str) -> None:
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("rejected ingress must not poll telegram")
+
+    user = SimpleNamespace(
+        _webhook=lambda *args, **kwargs: False,
+        _callback_data=forbidden,
+        client=SimpleNamespace(get=forbidden),
+    )
+    getattr(BotUser, scenario)(user)

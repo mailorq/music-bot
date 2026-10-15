@@ -43,7 +43,7 @@ def _callback_update(user_id: int, data: str) -> dict[str, object]:
 class BotUser(HttpUser):
     wait_time = between(0.1, 0.5)
 
-    def _webhook(self, payload: dict[str, object], name: str, secret: str = _secret) -> None:
+    def _webhook(self, payload: dict[str, object], name: str, secret: str = _secret) -> bool:
         with self.client.post(
             "/webhook",
             json=payload,
@@ -54,8 +54,10 @@ class BotUser(HttpUser):
         ) as response:
             if response.status_code == (200 if secret == _secret else 401):
                 response.success()
+                return True
             else:
                 response.failure(f"unexpected status {response.status_code}")
+                return False
 
     def _callback_data(self, user_id: int, action: str, source: str | None = None) -> str | None:
         for attempt in range(10):
@@ -112,8 +114,8 @@ class BotUser(HttpUser):
             if os.getenv("LOAD_PROFILE") == "cold"
             else "Oasis Wonderwall"
         )
-        self._webhook(_message_update(user_id, query), "search/cold-or-hot")
-        self._callback_data(user_id, "download")
+        if self._webhook(_message_update(user_id, query), "search/cold-or-hot"):
+            self._callback_data(user_id, "download")
 
     @task(1)
     @tag("catalog")
@@ -124,8 +126,8 @@ class BotUser(HttpUser):
             ("youtube fallback", "youtube"),
         ):
             user_id = next_id()
-            self._webhook(_message_update(user_id, query), f"search/{source}")
-            self._callback_data(user_id, "download", source)
+            if self._webhook(_message_update(user_id, query), f"search/{source}"):
+                self._callback_data(user_id, "download", source)
 
     @task(1)
     @tag("security")
@@ -141,13 +143,16 @@ class BotUser(HttpUser):
     @tag("write")
     def replay_download(self) -> None:
         user_id = next_id()
-        self._webhook(_message_update(user_id, "Oasis Wonderwall"), "search/before-download")
+        if not self._webhook(
+            _message_update(user_id, "Oasis Wonderwall"), "search/before-download"
+        ):
+            return
         download = self._callback_data(user_id, "download")
         if download is None:
             return
         payload = _callback_update(user_id, download)
-        self._webhook(payload, "download/first")
-        self._webhook(payload, "download/replay")
+        if self._webhook(payload, "download/first"):
+            self._webhook(payload, "download/replay")
 
     @task(4)
     @tag("direct", "write")
@@ -165,7 +170,8 @@ class BotUser(HttpUser):
             "https://artist.bandcamp.com/track/example-track",
         )
         payload = _message_update(user_id, urls[user_id % len(urls)])
-        self._webhook(payload, "direct/valid")
+        if not self._webhook(payload, "direct/valid"):
+            return
         if user_id % len(urls) == 0:
             self._webhook(payload, "direct/replay")
         for attempt in range(10):
