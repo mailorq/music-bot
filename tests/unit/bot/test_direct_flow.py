@@ -1,5 +1,5 @@
+import hashlib
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,11 +9,12 @@ from pydantic import SecretStr
 from music_bot.bot import handlers
 from music_bot.catalog.url_parser import parse_direct_track_url
 from music_bot.config import Settings
+from music_bot.jobs.admission import AdmissionResult, DownloadAdmission
 from music_bot.models import DirectTrackUrl, Provider, Track
 
 
 def _handlers() -> handlers.BotHandlers:
-    return handlers.BotHandlers(
+    app = handlers.BotHandlers(
         settings=Settings(_env_file=None, bot_token=SecretStr("123456:testtoken")),
         limiter=AsyncMock(),
         results=AsyncMock(),
@@ -22,8 +23,10 @@ def _handlers() -> handlers.BotHandlers:
         direct=AsyncMock(),
         short_links=AsyncMock(),
         soundcloud_short_links=AsyncMock(),
-        sessions=AsyncMock(),
+        admission=AsyncMock(spec=DownloadAdmission),
     )
+    app.admission.admit.return_value = AdmissionResult("created", "pending")
+    return app
 
 
 class FakeMessage:
@@ -64,6 +67,8 @@ async def test_untrusted_url_is_dropped_before_network(url: str) -> None:
     message = FakeMessage(url)
     await app.on_message(message)
     assert message.replies == []
+    app.direct.resolve.assert_not_awaited()
+    app.admission.admit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -102,13 +107,10 @@ async def test_oversized_text_is_dropped_before_url_classification(
     ],
 )
 async def test_valid_url_uses_direct_job_without_result_session(
-    monkeypatch: pytest.MonkeyPatch,
     url: str,
 ) -> None:
     app = _handlers()
     app.limiter = Limiter()
-    app.sessions = object()
-    called: list[dict[str, Any]] = []
 
     class Resolver:
         async def resolve(self, direct: object) -> Track:
@@ -123,30 +125,22 @@ async def test_valid_url_uses_direct_job_without_result_session(
                 direct=True,
             )
 
-    async def status(*args: object) -> None:
-        return None
-
-    async def schedule(*args: object, **kwargs: Any) -> None:
-        called.append(kwargs)
-
     app.direct = Resolver()
-    monkeypatch.setattr(handlers, "get_download_status", status)
-    monkeypatch.setattr(handlers.BotHandlers, "_schedule_download", schedule)
     message = FakeMessage(url)
     await app.on_message(message)
-    assert len(called) == 1
-    assert called[0]["dedupe_active_track"] is True
-    assert len(called[0]["request_key"]) == 64
+    app.admission.admit.assert_awaited_once()
+    request = app.admission.admit.call_args.kwargs
+    assert request["dedupe_active_track"] is True
+    assert request["request_key"] == hashlib.sha256(b"direct:42:42:11").hexdigest()
+    assert request["track"].provider is parse_direct_track_url(url).provider
+    app.results.save_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_spotify_short_link_resolves_before_metadata_and_job(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_spotify_short_link_resolves_before_metadata_and_job() -> None:
     app = _handlers()
     app.limiter = Limiter()
     short_calls: list[str] = []
-    jobs: list[Track] = []
 
     class ShortResolver:
         async def resolve(self, url: str) -> object:
@@ -167,26 +161,18 @@ async def test_spotify_short_link_resolves_before_metadata_and_job(
                 direct=True,
             )
 
-    async def schedule(*args: object, **kwargs: Any) -> None:
-        assert isinstance(args[5], Track)
-        jobs.append(args[5])
-
     app.short_links = ShortResolver()
     app.direct = TrackResolver()
-    monkeypatch.setattr(handlers.BotHandlers, "_schedule_download", schedule)
     await app.on_message(FakeMessage("https://spotify.link/AbC123?si=tracker"))
     assert short_calls == ["https://spotify.link/AbC123"]
-    assert len(jobs) == 1
-    assert jobs[0].provider is Provider.SPOTIFY
+    app.admission.admit.assert_awaited_once()
+    assert app.admission.admit.call_args.kwargs["track"].provider is Provider.SPOTIFY
 
 
 @pytest.mark.asyncio
-async def test_soundcloud_short_link_resolves_before_metadata_and_job(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_soundcloud_short_link_resolves_before_metadata_and_job() -> None:
     app = _handlers()
     app.limiter = Limiter()
-    jobs: list[Track] = []
 
     class ShortResolver:
         async def resolve(self, url: str) -> DirectTrackUrl:
@@ -205,13 +191,28 @@ async def test_soundcloud_short_link_resolves_before_metadata_and_job(
                 direct=True,
             )
 
-    async def schedule(*args: object, **kwargs: Any) -> None:
-        assert isinstance(args[5], Track)
-        jobs.append(args[5])
-
     app.soundcloud_short_links = ShortResolver()
     app.direct = TrackResolver()
-    monkeypatch.setattr(handlers.BotHandlers, "_schedule_download", schedule)
     await app.on_message(FakeMessage("https://on.soundcloud.com/AbC123?utm=share"))
-    assert len(jobs) == 1
-    assert jobs[0].provider is Provider.SOUNDCLOUD
+    app.admission.admit.assert_awaited_once()
+    assert app.admission.admit.call_args.kwargs["track"].provider is Provider.SOUNDCLOUD
+
+
+async def test_direct_message_replay_keeps_key_and_new_message_gets_new_key() -> None:
+    app = _handlers()
+    url = "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+    app.direct.resolve.return_value = Track(
+        provider=Provider.YOUTUBE_MUSIC,
+        provider_id="dQw4w9WgXcQ",
+        title="Example Song",
+        artist="Example Artist",
+        url=url,
+        duration_seconds=180,
+        direct=True,
+    )
+    for message_id in (11, 11, 12):
+        await app.on_message(FakeMessage(url, message_id=message_id))
+
+    keys = [call.kwargs["request_key"] for call in app.admission.admit.await_args_list]
+    assert keys[0] == keys[1]
+    assert keys[1] != keys[2]

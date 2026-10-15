@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import logging
 import re
@@ -9,7 +8,6 @@ from aiogram.types import CallbackQuery, Message
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from music_bot.bot.views import search_results_view, track_detail_view
 from music_bot.catalog.direct import DirectMetadataBusy, DirectMetadataInvalid, DirectResolver
@@ -24,27 +22,19 @@ from music_bot.catalog.url_parser import (
 )
 from music_bot.catalog.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
 from music_bot.config import Settings
+from music_bot.jobs.admission import DownloadAdmission
 from music_bot.models import SearchQuery, Track
 from music_bot.runtime.metrics import (
     CALLBACK_REQUESTS,
     DIRECT_REQUESTS,
-    DOWNLOAD_ENQUEUE,
     SEARCH_CACHE,
     SEARCH_LATENCY,
     SEARCH_REQUESTS,
-)
-from music_bot.storage.postgres import (
-    DownloadAdmissionNotStarted,
-    DownloadQueueFull,
-    enqueue_download,
-    get_download_status,
 )
 from music_bot.storage.redis import RateLimiter, ResultStore, SearchCache
 
 logger = logging.getLogger(__name__)
 _RESULT_CALLBACK = re.compile(r"^(view|download):([A-Za-z0-9_-]{12}):([0-9])$")
-_DOWNLOAD_STATUS_TIMEOUT_SECONDS = 2.0
-_DOWNLOAD_ENQUEUE_TIMEOUT_SECONDS = 3.0
 
 
 class BotHandlers:
@@ -59,7 +49,7 @@ class BotHandlers:
         direct: DirectResolver,
         short_links: SpotifyShortResolver,
         soundcloud_short_links: SoundcloudShortResolver,
-        sessions: async_sessionmaker[AsyncSession],
+        admission: DownloadAdmission,
     ) -> None:
         self.settings = settings
         self.limiter = limiter
@@ -69,8 +59,7 @@ class BotHandlers:
         self.direct = direct
         self.short_links = short_links
         self.soundcloud_short_links = soundcloud_short_links
-        self.sessions = sessions
-        self._enqueue_slots = asyncio.Semaphore(8)
+        self.admission = admission
 
     async def start(self, message: Message) -> None:
         if message.chat.type != ChatType.PRIVATE or message.from_user is None:
@@ -311,96 +300,40 @@ class BotHandlers:
     ) -> None:
         if request_key is None:
             request_key = hashlib.sha256(f"{user_id}:{token}:{index}".encode()).hexdigest()
-        try:
-            await asyncio.wait_for(self._enqueue_slots.acquire(), timeout=0.1)
-        except TimeoutError:
-            DOWNLOAD_ENQUEUE.labels("busy").inc()
-            await message.answer("очередь загрузки занята. попробуй позже")
-            return
-        reserved = False
-        try:
-            existing = await asyncio.wait_for(
-                get_download_status(self.sessions, request_key),
-                timeout=_DOWNLOAD_STATUS_TIMEOUT_SECONDS,
-            )
-            if existing is not None:
-                status_text = {
-                    "sent": "mp3 уже отправлен",
-                    "failed": (
-                        "загрузка не удалась. пришли ссылку еще раз"
-                        if track.direct
-                        else "загрузка не удалась. повтори поиск"
-                    ),
-                    "pending": "задание уже принято",
-                    "processing": "задание уже обрабатывается",
-                    "delivery_unknown": "статус отправки неизвестен. проверь чат перед повтором",
-                }
-                await message.answer(status_text[existing])
-                return
-            admission = await self.limiter.reserve_download(user_id, request_key)
-            if admission == 2:
-                DOWNLOAD_ENQUEUE.labels("duplicate").inc()
-                await message.answer("запрос уже обрабатывается")
-                return
-            if admission != 1:
-                DOWNLOAD_ENQUEUE.labels("rate_limited").inc()
-                await message.answer("лимит загрузок исчерпан. попробуй позже")
-                return
-            reserved = True
-            enqueue = (
-                enqueue_download(
-                    self.sessions,
-                    request_key,
-                    user_id,
-                    message.chat.id,
-                    track,
-                    dedupe_active_track=True,
+        result = await self.admission.admit(
+            user_id=user_id,
+            chat_id=message.chat.id,
+            track=track,
+            request_key=request_key,
+            dedupe_active_track=dedupe_active_track,
+        )
+        unavailable = "очередь загрузки временно недоступна"
+        if result.kind in {"existing", "duplicate"}:
+            status_text = {
+                "failed": (
+                    "загрузка не удалась. пришли ссылку еще раз"
+                    if track.direct
+                    else "загрузка не удалась. повтори поиск"
+                ),
+                "delivery_unknown": "статус отправки неизвестен. проверь чат перед повтором",
+            }
+            if result.kind == "existing":
+                status_text.update(
+                    sent="mp3 уже отправлен",
+                    pending="задание уже принято",
+                    processing="задание уже обрабатывается",
                 )
-                if dedupe_active_track
-                else enqueue_download(self.sessions, request_key, user_id, message.chat.id, track)
+            text = status_text.get(
+                result.status or "",
+                unavailable if result.kind == "existing" else "задание уже принято",
             )
-            job = await asyncio.wait_for(enqueue, timeout=_DOWNLOAD_ENQUEUE_TIMEOUT_SECONDS)
-            DOWNLOAD_ENQUEUE.labels("ok" if job.created else "duplicate").inc()
-            if job.created:
-                reserved = False
-                await message.answer("задание принято. mp3 придет после обработки")
-            else:
-                await self._refund_download(user_id, request_key)
-                reserved = False
-                await message.answer(
-                    (
-                        "загрузка не удалась. пришли ссылку еще раз"
-                        if track.direct
-                        else "загрузка не удалась. повтори поиск"
-                    )
-                    if job.status == "failed"
-                    else "статус отправки неизвестен. проверь чат перед повтором"
-                    if job.status == "delivery_unknown"
-                    else "задание уже принято"
-                )
-        except DownloadQueueFull:
-            if reserved:
-                await self._refund_download(user_id, request_key)
-            DOWNLOAD_ENQUEUE.labels("full").inc()
-            await message.answer("очередь загрузки занята. попробуй позже")
-        except DownloadAdmissionNotStarted:
-            if reserved:
-                await self._refund_download(user_id, request_key)
-            DOWNLOAD_ENQUEUE.labels("error").inc()
-            await message.answer("очередь загрузки временно недоступна")
-        except RedisError:
-            DOWNLOAD_ENQUEUE.labels("redis_error").inc()
-            await message.answer("очередь загрузки временно недоступна")
-        except (SQLAlchemyError, OSError, TimeoutError) as error:
-            # commit outcome may be unknown; the reservation expires after 300 seconds
-            DOWNLOAD_ENQUEUE.labels("error").inc()
-            logger.error("download enqueue failed", extra={"error_type": type(error).__name__})
-            await message.answer("очередь загрузки временно недоступна")
-        finally:
-            self._enqueue_slots.release()
-
-    async def _refund_download(self, user_id: int, request_key: str) -> None:
-        try:
-            await self.limiter.release_download(user_id, request_key)
-        except RedisError:
-            logger.error("download reservation release failed")
+        else:
+            text = {
+                "busy": "очередь загрузки занята. попробуй позже",
+                "full": "очередь загрузки занята. попробуй позже",
+                "in_flight": "запрос уже обрабатывается",
+                "rate_limited": "лимит загрузок исчерпан. попробуй позже",
+                "created": "задание принято. mp3 придет после обработки",
+                "unavailable": unavailable,
+            }[result.kind]
+        await message.answer(text)

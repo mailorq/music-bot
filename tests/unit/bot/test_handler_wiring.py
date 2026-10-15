@@ -1,22 +1,19 @@
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
-import pytest
 from aiogram.types import Chat, Message, Update, User
 from pydantic import SecretStr
 
-from music_bot.bot.handlers import BotHandlers
 from music_bot.bot.main import MusicBot
 from music_bot.catalog.direct import DirectResolver
 from music_bot.catalog.search import SearchService
 from music_bot.catalog.url_parser import parse_direct_track_url
 from music_bot.config import Settings
+from music_bot.jobs.admission import AdmissionResult, DownloadAdmission
 from music_bot.models import Provider, Track
 
 
-async def test_dispatcher_uses_replacements_registered_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_dispatcher_uses_replacements_registered_once() -> None:
     app = MusicBot(Settings(_env_file=None, bot_token=SecretStr("123456:testtoken")))
     track = Track(
         provider=Provider.YOUTUBE_MUSIC,
@@ -45,8 +42,8 @@ async def test_dispatcher_uses_replacements_registered_once(
     app.short_links.resolve.return_value = direct_url
     app.soundcloud_short_links.resolve.return_value = direct_url
     app.bot.session = AsyncMock(return_value=True)
-    schedule = AsyncMock()
-    monkeypatch.setattr(BotHandlers, "_schedule_download", schedule)
+    app.admission = AsyncMock(spec=DownloadAdmission)
+    app.admission.admit.return_value = AdmissionResult("created", "pending")
     try:
         app._register_handlers()
         app._register_handlers()
@@ -81,7 +78,7 @@ async def test_dispatcher_uses_replacements_registered_once(
             "https://on.soundcloud.com/AbC123"
         )
         assert app.direct.resolve.await_count == 3
-        assert schedule.await_count == 3
+        assert app.admission.admit.await_count == 3
     finally:
         await app._close_resources()
         await app.bot.session.close()

@@ -67,7 +67,7 @@ Telegram identity comes from `from_user.id`; there is no local account system, W
 | Webhooks | 128 concurrent handlers; 50 ms admission wait |
 | Database admission | 8 handlers; 100 ms admission wait |
 
-Redis Lua reservations spend download quotas atomically. Replayed request keys share a reservation. Confirmed admission rejection refunds it; an ambiguous database commit retains it. Redis failure closes affected paths. Cache misses share a 100-per-second upstream budget. Four concurrent paths per provider host share a circuit that opens for 30 seconds after three failures.
+The database admission slot is released before sending the Telegram acknowledgement. A failed acknowledgement does not refund a committed job. Redis Lua reservations spend download quotas atomically. Replayed request keys share a reservation. Confirmed admission rejection refunds it; an ambiguous database commit retains it. Redis failure closes affected paths. Cache misses share a 100-per-second upstream budget. Four concurrent paths per provider host share a circuit that opens for 30 seconds after three failures.
 
 Each synchronous SDK has one persistent child and executes one operation at a time. Local startup has a ten-second budget; search has four seconds and SDK direct lookup eight seconds. Timeout/cancellation reaps the child before capacity is reused. Bandcamp, YouTube fallback and direct extractors share one metadata slot. Raw SDK response allocations remain subject to the bot cgroup.
 
@@ -139,11 +139,16 @@ A crash between the marker commit and POST can leave an unsent track unknown. Th
 src/music_bot/
   config.py        runtime settings
   models.py        shared validated track and request DTOs
-  bot/             Telegram handlers, lifecycle and message views
+  bot/
+    main.py        resource ownership, startup, webhook and polling
+    handlers.py    Telegram messages, callbacks and cached-search orchestration
+    views.py       track presentation and inline keyboards
   catalog/         search, metadata adapters and URL validation
     sdk/           guarded provider client, IPC protocol and child entry point
   storage/         PostgreSQL jobs and Redis quotas, cache and sessions
-  jobs/            Celery tasks, queues and bounded publication
+  jobs/
+    admission.py   bounded quota reservation and durable job admission
+    worker.py      Celery tasks and bounded outbox publication
   media/           downloading, conversion and media child entry point
   runtime/         process management, structured logging and metrics
 tests/

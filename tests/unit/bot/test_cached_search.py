@@ -21,7 +21,7 @@ def app() -> BotHandlers:
         direct=AsyncMock(),
         short_links=AsyncMock(),
         soundcloud_short_links=AsyncMock(),
-        sessions=AsyncMock(),
+        admission=AsyncMock(),
     )
     bot.cache.get.return_value = None
     bot.cache.acquire_fill.return_value = "owner"

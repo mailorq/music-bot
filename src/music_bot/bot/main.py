@@ -29,6 +29,7 @@ from music_bot.catalog.sdk.provider import SDKProvider
 from music_bot.catalog.search import SearchService
 from music_bot.catalog.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
 from music_bot.config import Settings
+from music_bot.jobs.admission import DownloadAdmission
 from music_bot.models import Provider
 from music_bot.runtime.logging import configure_logging, shutdown_logging
 from music_bot.runtime.metrics import start_metrics
@@ -73,6 +74,7 @@ class MusicBot:
         )
         self.limiter = RateLimiter(self.redis)
         self.sessions, self.engine = create_async_sessions(settings.database_url)
+        self.admission = DownloadAdmission(self.sessions, self.limiter)
         self._handlers_registered = False
         self.provider_gate = ProviderGate()
         self._extractor_slots = asyncio.Semaphore(METADATA_PROCESS_PARALLELISM)
@@ -128,7 +130,7 @@ class MusicBot:
             direct=self.direct,
             short_links=self.short_links,
             soundcloud_short_links=self.soundcloud_short_links,
-            sessions=self.sessions,
+            admission=self.admission,
         )
         self.dispatcher.message.register(handlers.start, CommandStart())
         self.dispatcher.message.register(handlers.on_message)
