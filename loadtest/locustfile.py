@@ -85,13 +85,13 @@ class BotUser(HttpUser):
             ) as response:
                 if (
                     response.status_code == 200
-                    and response.json()["text"] == "поиск загружен. попробуй немного позже"
+                    and response.json()["text"] == "Search is busy. Please try again shortly."
                 ):
                     response.request_meta["name"] = "stub/search-provider-busy"
                     response.success()
                     return None
                 if response.status_code == 200 and response.json()["text"] == (
-                    "ничего не найдено или источники временно недоступны"
+                    "No tracks found. Try a different title."
                 ):
                     response.request_meta["name"] = "stub/search-empty"
                     response.failure("deterministic catalog returned no result")
@@ -120,14 +120,14 @@ class BotUser(HttpUser):
     @task(1)
     @tag("catalog")
     def catalog_routes(self) -> None:
-        for query, source in (
-            ("itunes sample", "itunes"),
-            ("bandcamp sample", "bandcamp"),
-            ("youtube fallback", "youtube"),
+        for query, source, label in (
+            ("itunes sample", "itunes", "Apple Music"),
+            ("bandcamp sample", "bandcamp", "Bandcamp"),
+            ("youtube fallback", "youtube", "YouTube"),
         ):
             user_id = next_id()
             if self._webhook(_message_update(user_id, query), f"search/{source}"):
-                self._callback_data(user_id, "download", source)
+                self._callback_data(user_id, "download", label)
 
     @task(1)
     @tag("security")
@@ -183,16 +183,19 @@ class BotUser(HttpUser):
             ) as response:
                 if response.status_code == 200:
                     body = str(response.json()["text"])
-                    if body == "задание принято. mp3 придет после обработки":
+                    if body == "Download queued. You'll receive the MP3 when it's ready.":
                         response.request_meta["name"] = "stub/direct-admitted"
                         response.success()
-                    elif body in ("задание уже принято", "задание уже обрабатывается"):
+                    elif body in (
+                        "This download has already been requested.",
+                        "Your download is being processed.",
+                    ):
                         response.request_meta["name"] = "stub/direct-duplicate"
                         response.success()
-                    elif body == "очередь загрузки занята. попробуй позже":
+                    elif body == "The download queue is busy. Please try again later.":
                         response.request_meta["name"] = "stub/direct-backpressure"
                         response.success()
-                    elif body == "источник временно занят. попробуй позже":
+                    elif body == "This source is busy. Please try again later.":
                         response.request_meta["name"] = "stub/direct-provider-busy"
                         response.success()
                     else:

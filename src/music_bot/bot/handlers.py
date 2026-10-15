@@ -70,7 +70,7 @@ class BotHandlers:
         except RedisError:
             logger.error("redis unavailable during start")
             return
-        await message.answer("пришли название песни или ссылку на один трек")
+        await message.answer("Send a song title or a link to a single track.")
 
     async def on_message(self, message: Message) -> None:
         if message.chat.type != ChatType.PRIVATE or message.from_user is None:
@@ -84,7 +84,7 @@ class BotHandlers:
             return
         if message.text is None:
             SEARCH_REQUESTS.labels("invalid_type").inc()
-            await message.answer("принимаю только текстовое название песни")
+            await message.answer("Send a song title or a track link as text.")
             return
         if len(message.text) > 2048:
             DIRECT_REQUESTS.labels("oversized").inc()
@@ -99,7 +99,9 @@ class BotHandlers:
             query = SearchQuery(text=message.text).text
         except ValidationError:
             SEARCH_REQUESTS.labels("invalid_query").inc()
-            await message.answer("нужно название от 2 до 100 символов без ссылок и эмодзи")
+            await message.answer(
+                "Send a song title (2-100 characters, no emojis) or a supported track link."
+            )
             return
         try:
             if not await self.limiter.allow_search(message.from_user.id):
@@ -108,11 +110,11 @@ class BotHandlers:
             tracks = await self._search_cached(query)
             if tracks is None:
                 SEARCH_REQUESTS.labels("busy").inc()
-                await message.answer("поиск загружен. попробуй немного позже")
+                await message.answer("Search is busy. Please try again shortly.")
                 return
             if not tracks:
                 SEARCH_REQUESTS.labels("empty").inc()
-                await message.answer("ничего не найдено или источники временно недоступны")
+                await message.answer("No tracks found. Try a different title.")
                 return
             try:
                 token, tracks = await self.results.save_message(
@@ -125,13 +127,13 @@ class BotHandlers:
             except ValidationError, RuntimeError:
                 SEARCH_REQUESTS.labels("session_error").inc()
                 logger.error("result session is unavailable")
-                await message.answer("поиск временно недоступен")
+                await message.answer("Search is temporarily unavailable. Please try again later.")
                 return
             SEARCH_REQUESTS.labels("ok").inc()
         except RedisError:
             SEARCH_REQUESTS.labels("redis_error").inc()
             logger.error("redis unavailable during search")
-            await message.answer("поиск временно недоступен")
+            await message.answer("Search is temporarily unavailable. Please try again later.")
             return
         text, markup = search_results_view(tracks, token)
         await message.answer(text, reply_markup=markup)
@@ -173,26 +175,26 @@ class BotHandlers:
         except DirectMetadataInvalid, ValidationError:
             DIRECT_REQUESTS.labels("invalid_metadata").inc()
             await message.answer(
-                "не удалось получить одиночный трек длительностью от 30 до 1200 секунд"
+                "Could not find a single track between 30 seconds and 20 minutes long."
             )
             return
         except DirectMetadataBusy:
             DIRECT_REQUESTS.labels("busy").inc()
-            await message.answer("источник временно занят. попробуй позже")
+            await message.answer("This source is busy. Please try again later.")
             return
         except (RedisError, SQLAlchemyError, OSError, TimeoutError) as error:
             DIRECT_REQUESTS.labels("unavailable").inc()
             logger.error(
                 "direct track admission failed", extra={"error_type": type(error).__name__}
             )
-            await message.answer("загрузка временно недоступна")
+            await message.answer("Downloads are temporarily unavailable. Please try again later.")
             return
         except Exception as error:
             DIRECT_REQUESTS.labels("provider_error").inc()
             logger.warning(
                 "direct metadata lookup failed", extra={"error_type": type(error).__name__}
             )
-            await message.answer("не удалось получить данные трека")
+            await message.answer("Could not retrieve the track details. Please try again later.")
             return
         DIRECT_REQUESTS.labels("ok").inc()
         await self._schedule_download(
@@ -245,12 +247,12 @@ class BotHandlers:
             or not isinstance(callback.message, Message)
             or callback.message.chat.type != ChatType.PRIVATE
         ):
-            await callback.answer("результат недоступен")
+            await callback.answer("This result is unavailable.")
             return
         match = _RESULT_CALLBACK.fullmatch(callback.data)
         if match is None:
             CALLBACK_REQUESTS.labels("unknown").inc()
-            await callback.answer("неизвестное действие")
+            await callback.answer("Unknown action.")
             return
         try:
             track = await self.results.get(
@@ -258,14 +260,18 @@ class BotHandlers:
             )
         except RedisError:
             CALLBACK_REQUESTS.labels("redis_error").inc()
-            await callback.answer("результат временно недоступен", show_alert=True)
+            await callback.answer(
+                "This result is temporarily unavailable. Please try again later.", show_alert=True
+            )
             return
         if track is None:
             CALLBACK_REQUESTS.labels("expired").inc()
-            await callback.answer("результат устарел. повтори поиск", show_alert=True)
+            await callback.answer("This result has expired. Please search again.", show_alert=True)
             return
         CALLBACK_REQUESTS.labels(match.group(1)).inc()
-        await callback.answer("проверяю очередь" if match.group(1) == "download" else None)
+        await callback.answer(
+            "Checking the download queue..." if match.group(1) == "download" else None
+        )
         if match.group(1) == "download":
             await self._schedule_download(
                 callback.message,
@@ -307,33 +313,37 @@ class BotHandlers:
             request_key=request_key,
             dedupe_active_track=dedupe_active_track,
         )
-        unavailable = "очередь загрузки временно недоступна"
+        unavailable = "The download queue is temporarily unavailable. Please try again later."
         if result.kind in {"existing", "duplicate"}:
             status_text = {
                 "failed": (
-                    "загрузка не удалась. пришли ссылку еще раз"
+                    "Download failed. Please send the link again."
                     if track.direct
-                    else "загрузка не удалась. повтори поиск"
+                    else "Download failed. Please search again."
                 ),
-                "delivery_unknown": "статус отправки неизвестен. проверь чат перед повтором",
+                "delivery_unknown": (
+                    "Delivery could not be confirmed. Check this chat before trying again."
+                ),
             }
             if result.kind == "existing":
                 status_text.update(
-                    sent="mp3 уже отправлен",
-                    pending="задание уже принято",
-                    processing="задание уже обрабатывается",
+                    sent="The MP3 has already been sent.",
+                    pending="This download has already been requested.",
+                    processing="Your download is being processed.",
                 )
             text = status_text.get(
                 result.status or "",
-                unavailable if result.kind == "existing" else "задание уже принято",
+                unavailable
+                if result.kind == "existing"
+                else "This download has already been requested.",
             )
         else:
             text = {
-                "busy": "очередь загрузки занята. попробуй позже",
-                "full": "очередь загрузки занята. попробуй позже",
-                "in_flight": "запрос уже обрабатывается",
-                "rate_limited": "лимит загрузок исчерпан. попробуй позже",
-                "created": "задание принято. mp3 придет после обработки",
+                "busy": "The download queue is busy. Please try again later.",
+                "full": "The download queue is busy. Please try again later.",
+                "in_flight": "Your request is already being processed.",
+                "rate_limited": "You've reached the download limit. Please try again later.",
+                "created": "Download queued. You'll receive the MP3 when it's ready.",
                 "unavailable": unavailable,
             }[result.kind]
         await message.answer(text)

@@ -54,27 +54,36 @@ def track() -> Track:
 @pytest.mark.parametrize(
     "result,text",
     [
-        (AdmissionResult("existing", "sent"), "mp3 уже отправлен"),
-        (AdmissionResult("existing", "pending"), "задание уже принято"),
-        (AdmissionResult("existing", "processing"), "задание уже обрабатывается"),
-        (AdmissionResult("existing", "failed"), "загрузка не удалась. повтори поиск"),
-        (AdmissionResult("duplicate", "processing"), "задание уже принято"),
-        (AdmissionResult("duplicate", "sent"), "задание уже принято"),
-        (AdmissionResult("duplicate", "failed"), "загрузка не удалась. повтори поиск"),
+        (AdmissionResult("existing", "sent"), "The MP3 has already been sent."),
+        (AdmissionResult("existing", "pending"), "This download has already been requested."),
+        (AdmissionResult("existing", "processing"), "Your download is being processed."),
+        (AdmissionResult("existing", "failed"), "Download failed. Please search again."),
+        (AdmissionResult("duplicate", "processing"), "This download has already been requested."),
+        (AdmissionResult("duplicate", "sent"), "This download has already been requested."),
+        (AdmissionResult("duplicate", "failed"), "Download failed. Please search again."),
         (
             AdmissionResult("existing", "delivery_unknown"),
-            "статус отправки неизвестен. проверь чат перед повтором",
+            "Delivery could not be confirmed. Check this chat before trying again.",
         ),
         (
             AdmissionResult("duplicate", "delivery_unknown"),
-            "статус отправки неизвестен. проверь чат перед повтором",
+            "Delivery could not be confirmed. Check this chat before trying again.",
         ),
-        (AdmissionResult("in_flight"), "запрос уже обрабатывается"),
-        (AdmissionResult("rate_limited"), "лимит загрузок исчерпан. попробуй позже"),
-        (AdmissionResult("created", "pending"), "задание принято. mp3 придет после обработки"),
-        (AdmissionResult("busy"), "очередь загрузки занята. попробуй позже"),
-        (AdmissionResult("full"), "очередь загрузки занята. попробуй позже"),
-        (AdmissionResult("unavailable"), "очередь загрузки временно недоступна"),
+        (AdmissionResult("in_flight"), "Your request is already being processed."),
+        (
+            AdmissionResult("rate_limited"),
+            "You've reached the download limit. Please try again later.",
+        ),
+        (
+            AdmissionResult("created", "pending"),
+            "Download queued. You'll receive the MP3 when it's ready.",
+        ),
+        (AdmissionResult("busy"), "The download queue is busy. Please try again later."),
+        (AdmissionResult("full"), "The download queue is busy. Please try again later."),
+        (
+            AdmissionResult("unavailable"),
+            "The download queue is temporarily unavailable. Please try again later.",
+        ),
     ],
 )
 async def test_admission_result_is_rendered_without_changing_request_identity(
@@ -104,7 +113,7 @@ async def test_direct_failure_prompts_new_link(
 
     await handlers._schedule_download(message, 42, "", 0, track.model_copy(update={"direct": True}))
 
-    assert message.replies == ["загрузка не удалась. пришли ссылку еще раз"]
+    assert message.replies == ["Download failed. Please send the link again."]
 
 
 def _real_admission(handlers: BotHandlers, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
@@ -136,7 +145,7 @@ async def test_slow_telegram_reply_does_not_hold_admission_capacity(
         await asyncio.wait_for(entered.wait(), 1)
         second = FakeMessage()
         await handlers._schedule_download(second, 42, "abcdefghijkl", 1, track)
-        assert second.replies == ["задание принято. mp3 придет после обработки"]
+        assert second.replies == ["Download queued. You'll receive the MP3 when it's ready."]
         assert flow.enqueue.await_count == 2
         flow.limiter.release_download.assert_not_awaited()
     finally:

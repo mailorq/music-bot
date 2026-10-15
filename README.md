@@ -2,6 +2,8 @@
 
 Telegram bot for catalog search and direct single-track links from YouTube Music, YouTube, Spotify, Apple Music, SoundCloud and Bandcamp. Search results provide open-track and download-MP3 actions. Direct links create a download job without a result session. Spotify and iTunes supply metadata; audio is matched on YouTube by artist, title and duration. Output is MP3 with available artwork, 30-1200 seconds and at most 50 MiB.
 
+Bot messages and buttons are in English. Track titles and artist names retain their original language.
+
 ## Architecture
 
 ```text

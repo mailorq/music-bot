@@ -37,7 +37,7 @@ def test_final_callback_probe_accepts_busy_without_recording_missing_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     responses = [Response(404) for _ in range(19)] + [
-        Response(200, "поиск загружен. попробуй немного позже")
+        Response(200, "Search is busy. Please try again shortly.")
     ]
     pending = iter(responses)
     user = SimpleNamespace(client=SimpleNamespace(get=lambda *args, **kwargs: next(pending)))
@@ -50,7 +50,7 @@ def test_final_callback_probe_accepts_busy_without_recording_missing_result(
 def test_empty_deterministic_catalog_is_a_failure() -> None:
     responses = [
         Response(404),
-        Response(200, "ничего не найдено или источники временно недоступны"),
+        Response(200, "No tracks found. Try a different title."),
     ]
     pending = iter(responses)
     user = SimpleNamespace(client=SimpleNamespace(get=lambda *args, **kwargs: next(pending)))

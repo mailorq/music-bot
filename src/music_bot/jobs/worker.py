@@ -181,7 +181,10 @@ def _notify_failure(chat_id: int) -> None:
             client.stream(
                 "POST",
                 _telegram_url("sendMessage"),
-                data={"chat_id": str(chat_id), "text": "не удалось подготовить mp3"},
+                data={
+                    "chat_id": str(chat_id),
+                    "text": "Could not complete your download. Please try again later.",
+                },
             ) as response,
         ):
             response.raise_for_status()

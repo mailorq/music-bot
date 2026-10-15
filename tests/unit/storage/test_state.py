@@ -157,6 +157,6 @@ def test_track_detail_exposes_link_and_download_action() -> None:
 
     text, markup = track_detail_view(track, "abcdefghijkl", 2)
 
-    assert "youtube" in text
+    assert "YouTube" in text
     assert markup.inline_keyboard[0][0].url == track.url
     assert markup.inline_keyboard[1][0].callback_data == "download:abcdefghijkl:2"
