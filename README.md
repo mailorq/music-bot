@@ -173,6 +173,7 @@ Copy `.env.example` to `.env` and provide independent URL-safe random passwords.
 
 | Variable | Purpose |
 |---|---|
+| `RABBITMQ_HOSTNAME` | Stable broker node hostname; defaults to `rabbitmq`, preserve the existing name for an occupied volume |
 | `BOT_TOKEN` | Telegram token |
 | `POSTGRES_PASSWORD` | Bootstrap/migration credential |
 | `POSTGRES_RUNTIME_PASSWORD` | Runtime DML credential, distinct from bootstrap |

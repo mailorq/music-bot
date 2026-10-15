@@ -279,6 +279,14 @@ jobs:
           docker compose --profile loadtest run --pull never --rm --entrypoint python dispatcher -c "from music_bot.jobs.worker import dispatch_downloads; dispatch_downloads()"
           ready=$(docker compose --profile loadtest exec -T rabbitmq rabbitmqctl list_queues -q name messages_ready | awk '$1 == "music-downloads" {print $2}')
           test "${ready:-0}" -gt 0
+      - name: verify broker persistence across container recreation
+        run: |
+          docker compose --profile loadtest run -T --pull never --rm --no-deps --entrypoint python dispatcher - publish < loadtest/scenarios/broker_persistence.py
+          before=$(docker compose --profile loadtest ps -q rabbitmq)
+          docker compose --profile loadtest up --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 90 rabbitmq
+          after=$(docker compose --profile loadtest ps -q rabbitmq)
+          test "$before" != "$after"
+          docker compose --profile loadtest run -T --pull never --rm --no-deps --entrypoint python dispatcher - verify < loadtest/scenarios/broker_persistence.py
       - name: verify worker delivery outcomes
         run: |
           docker compose --profile loadtest --profile delivery up --no-build --pull never --wait --wait-timeout 120 -d worker telegram-stub

@@ -87,6 +87,7 @@ services:
 
   rabbitmq:
     image: rabbitmq:4-management-alpine
+    hostname: ${RABBITMQ_HOSTNAME:-rabbitmq}
     environment:
       RABBITMQ_DEFAULT_USER: music
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set rabbitmq password}

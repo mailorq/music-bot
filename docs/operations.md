@@ -23,6 +23,8 @@ Prometheus scrapes bot metrics. Worker state and datastore/container measurement
 
 ## outbox and broker recovery
 
+RabbitMQ uses the stable hostname `rabbitmq`; `RABBITMQ_HOSTNAME` can pin an existing node identity. Its volume data is tied to that node name. Preserve the exact existing hostname for an occupied volume. Do not rename its data directories. Before choosing a different node identity, stop ingress and leave dispatcher/consumers running until pending/processing jobs and download ready/unacknowledged counts reach zero. Then stop Beat, dispatcher and consumers, stop RabbitMQ itself and back up the broker volume. Keep the backup until recovery is verified.
+
 PostgreSQL rows remain authoritative when RabbitMQ is unavailable. Dispatcher selects due rows and commits a republish deadline before confirmed publication. An uncertain publication can produce duplicate messages. Worker claims suppress live attempts; a terminal job ignores replay. Broker acknowledgement is not a Telegram delivery receipt.
 
 Publisher socket/confirmation timeouts are three seconds; the complete operation has a five-second POSIX deadline. Beat bounds a tick and rebuilds its heap after timeout. Publisher retries come from the outbox, without inline reconnect loops. These entry points run in the Linux main thread. Worker logs include queue wait from original admission and complete job processing duration; retry queue wait includes previous attempts.
