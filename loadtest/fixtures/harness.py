@@ -100,6 +100,7 @@ def run() -> None:
     )
     app.short_links = cast(SpotifyShortResolver, SyntheticShortResolver())
     app.soundcloud_short_links = cast(SoundcloudShortResolver, SyntheticSoundcloudShortResolver())
+    app._register_handlers()
     app.run_webhook()
 
 

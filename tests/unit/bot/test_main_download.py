@@ -1,17 +1,34 @@
 import asyncio
 import uuid
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import SecretStr
 from redis.exceptions import RedisError
 
-from music_bot.bot import main
+from music_bot.bot import handlers
+from music_bot.config import Settings
 from music_bot.models import Provider, Track
 from music_bot.storage.postgres import (
     DownloadAdmissionNotStarted,
     DownloadQueueFull,
     EnqueuedDownload,
 )
+
+
+def _handlers() -> handlers.BotHandlers:
+    return handlers.BotHandlers(
+        settings=Settings(_env_file=None, bot_token=SecretStr("123456:testtoken")),
+        limiter=AsyncMock(),
+        results=AsyncMock(),
+        cache=AsyncMock(),
+        search=AsyncMock(),
+        direct=AsyncMock(),
+        short_links=AsyncMock(),
+        soundcloud_short_links=AsyncMock(),
+        sessions=AsyncMock(),
+    )
 
 
 class FakeMessage:
@@ -26,14 +43,14 @@ class FakeMessage:
 async def test_unknown_delivery_reports_uncertainty_without_retry_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.sessions = object()
     app._enqueue_slots = asyncio.Semaphore(1)
 
     async def unknown(*args: object) -> str:
         return "delivery_unknown"
 
-    monkeypatch.setattr(main, "get_download_status", unknown)
+    monkeypatch.setattr(handlers, "get_download_status", unknown)
     message = FakeMessage()
     await app._schedule_download(message, 42, "abcdefghijkl", 0, _track())
     assert message.replies == ["статус отправки неизвестен. проверь чат перед повтором"]
@@ -54,7 +71,7 @@ def _track() -> Track:
 async def test_stalled_database_does_not_fill_webhook_slots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.sessions = object()
     app._enqueue_slots = asyncio.Semaphore(1)
     entered = asyncio.Event()
@@ -63,8 +80,8 @@ async def test_stalled_database_does_not_fill_webhook_slots(
         entered.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(main, "get_download_status", stalled_status)
-    monkeypatch.setattr(main, "_DOWNLOAD_STATUS_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(handlers, "get_download_status", stalled_status)
+    monkeypatch.setattr(handlers, "_DOWNLOAD_STATUS_TIMEOUT_SECONDS", 0.2)
     first = FakeMessage()
     second = FakeMessage()
     pending = asyncio.create_task(app._schedule_download(first, 42, "abcdefghijkl", 0, _track()))
@@ -80,7 +97,7 @@ async def test_stalled_database_does_not_fill_webhook_slots(
 
 @pytest.mark.asyncio
 async def test_download_reports_rate_redis_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.sessions = object()
     app._enqueue_slots = asyncio.Semaphore(1)
 
@@ -92,7 +109,7 @@ async def test_download_reports_rate_redis_failure(monkeypatch: pytest.MonkeyPat
             raise RedisError("unavailable")
 
     app.limiter = FailedLimiter()
-    monkeypatch.setattr(main, "get_download_status", missing_status)
+    monkeypatch.setattr(handlers, "get_download_status", missing_status)
     message = FakeMessage()
 
     await app._schedule_download(message, 42, "abcdefghijkl", 0, _track())
@@ -102,7 +119,7 @@ async def test_download_reports_rate_redis_failure(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.asyncio
 async def test_concurrent_duplicate_callback_enqueues_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.sessions = object()
     app._enqueue_slots = asyncio.Semaphore(2)
     calls = 0
@@ -127,8 +144,8 @@ async def test_concurrent_duplicate_callback_enqueues_once(monkeypatch: pytest.M
             return 1
 
     app.limiter = Limiter()
-    monkeypatch.setattr(main, "get_download_status", missing_status)
-    monkeypatch.setattr(main, "enqueue_download", enqueue)
+    monkeypatch.setattr(handlers, "get_download_status", missing_status)
+    monkeypatch.setattr(handlers, "enqueue_download", enqueue)
     first = FakeMessage()
     second = FakeMessage()
     await asyncio.gather(
@@ -145,7 +162,7 @@ async def test_concurrent_duplicate_callback_enqueues_once(monkeypatch: pytest.M
 
 @pytest.mark.asyncio
 async def test_queue_full_releases_download_reservation(monkeypatch: pytest.MonkeyPatch) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.sessions = object()
     app._enqueue_slots = asyncio.Semaphore(1)
 
@@ -167,8 +184,8 @@ async def test_queue_full_releases_download_reservation(monkeypatch: pytest.Monk
 
     limiter = Limiter()
     app.limiter = limiter
-    monkeypatch.setattr(main, "get_download_status", missing_status)
-    monkeypatch.setattr(main, "enqueue_download", full_queue)
+    monkeypatch.setattr(handlers, "get_download_status", missing_status)
+    monkeypatch.setattr(handlers, "enqueue_download", full_queue)
     message = FakeMessage()
     await app._schedule_download(message, 42, "abcdefghijkl", 0, _track())
 
@@ -178,7 +195,7 @@ async def test_queue_full_releases_download_reservation(monkeypatch: pytest.Monk
 
 @pytest.mark.asyncio
 async def test_preinsert_database_failure_refunds_download(monkeypatch: pytest.MonkeyPatch) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.sessions = object()
     app._enqueue_slots = asyncio.Semaphore(1)
 
@@ -200,8 +217,8 @@ async def test_preinsert_database_failure_refunds_download(monkeypatch: pytest.M
 
     limiter = Limiter()
     app.limiter = limiter
-    monkeypatch.setattr(main, "get_download_status", missing_status)
-    monkeypatch.setattr(main, "enqueue_download", unavailable)
+    monkeypatch.setattr(handlers, "get_download_status", missing_status)
+    monkeypatch.setattr(handlers, "enqueue_download", unavailable)
     message = FakeMessage()
     await app._schedule_download(message, 42, "abcdefghijkl", 0, _track())
 

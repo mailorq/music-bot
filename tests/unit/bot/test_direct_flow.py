@@ -1,12 +1,29 @@
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from aiogram.enums import ChatType
+from pydantic import SecretStr
 
-from music_bot.bot import main
+from music_bot.bot import handlers
 from music_bot.catalog.url_parser import parse_direct_track_url
+from music_bot.config import Settings
 from music_bot.models import DirectTrackUrl, Provider, Track
+
+
+def _handlers() -> handlers.BotHandlers:
+    return handlers.BotHandlers(
+        settings=Settings(_env_file=None, bot_token=SecretStr("123456:testtoken")),
+        limiter=AsyncMock(),
+        results=AsyncMock(),
+        cache=AsyncMock(),
+        search=AsyncMock(),
+        direct=AsyncMock(),
+        short_links=AsyncMock(),
+        soundcloud_short_links=AsyncMock(),
+        sessions=AsyncMock(),
+    )
 
 
 class FakeMessage:
@@ -42,7 +59,7 @@ class Limiter:
     ],
 )
 async def test_untrusted_url_is_dropped_before_network(url: str) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.limiter = Limiter()
     message = FakeMessage(url)
     await app.on_message(message)
@@ -51,7 +68,7 @@ async def test_untrusted_url_is_dropped_before_network(url: str) -> None:
 
 @pytest.mark.asyncio
 async def test_trusted_album_is_rejected_at_boundary() -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.limiter = Limiter()
     message = FakeMessage("https://open.spotify.com/album/11dFghVXANMlKmJXsNCbNl")
     await app.on_message(message)
@@ -62,14 +79,14 @@ async def test_trusted_album_is_rejected_at_boundary() -> None:
 async def test_oversized_text_is_dropped_before_url_classification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.limiter = Limiter()
     message = FakeMessage("a" * 4096)
 
     def forbidden(value: str) -> bool:
         raise AssertionError("oversized text reached the url classifier")
 
-    monkeypatch.setattr(main, "looks_like_url", forbidden)
+    monkeypatch.setattr(handlers, "looks_like_url", forbidden)
     await app.on_message(message)
     assert message.replies == []
 
@@ -88,7 +105,7 @@ async def test_valid_url_uses_direct_job_without_result_session(
     monkeypatch: pytest.MonkeyPatch,
     url: str,
 ) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.limiter = Limiter()
     app.sessions = object()
     called: list[dict[str, Any]] = []
@@ -113,8 +130,8 @@ async def test_valid_url_uses_direct_job_without_result_session(
         called.append(kwargs)
 
     app.direct = Resolver()
-    monkeypatch.setattr(main, "get_download_status", status)
-    monkeypatch.setattr(main.MusicBot, "_schedule_download", schedule)
+    monkeypatch.setattr(handlers, "get_download_status", status)
+    monkeypatch.setattr(handlers.BotHandlers, "_schedule_download", schedule)
     message = FakeMessage(url)
     await app.on_message(message)
     assert len(called) == 1
@@ -126,7 +143,7 @@ async def test_valid_url_uses_direct_job_without_result_session(
 async def test_spotify_short_link_resolves_before_metadata_and_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.limiter = Limiter()
     short_calls: list[str] = []
     jobs: list[Track] = []
@@ -156,7 +173,7 @@ async def test_spotify_short_link_resolves_before_metadata_and_job(
 
     app.short_links = ShortResolver()
     app.direct = TrackResolver()
-    monkeypatch.setattr(main.MusicBot, "_schedule_download", schedule)
+    monkeypatch.setattr(handlers.BotHandlers, "_schedule_download", schedule)
     await app.on_message(FakeMessage("https://spotify.link/AbC123?si=tracker"))
     assert short_calls == ["https://spotify.link/AbC123"]
     assert len(jobs) == 1
@@ -167,7 +184,7 @@ async def test_spotify_short_link_resolves_before_metadata_and_job(
 async def test_soundcloud_short_link_resolves_before_metadata_and_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    app = main.MusicBot.__new__(main.MusicBot)
+    app = _handlers()
     app.limiter = Limiter()
     jobs: list[Track] = []
 
@@ -194,7 +211,7 @@ async def test_soundcloud_short_link_resolves_before_metadata_and_job(
 
     app.soundcloud_short_links = ShortResolver()
     app.direct = TrackResolver()
-    monkeypatch.setattr(main.MusicBot, "_schedule_download", schedule)
+    monkeypatch.setattr(handlers.BotHandlers, "_schedule_download", schedule)
     await app.on_message(FakeMessage("https://on.soundcloud.com/AbC123?utm=share"))
     assert len(jobs) == 1
     assert jobs[0].provider is Provider.SOUNDCLOUD
