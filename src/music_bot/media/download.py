@@ -20,6 +20,16 @@ _MAX_SOURCE_BYTES = 100 * 1024 * 1024
 _MAX_AUDIO_SECONDS = 20 * 60
 _MIN_AUDIO_SECONDS = 30
 _MAX_ARTWORK_BYTES = 2 * 1024 * 1024
+_MP3_SAMPLE_RATES = frozenset({8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000})
+
+
+def valid_mp3_duration(duration: float, sample_rate: int) -> bool:
+    # two maximum-size frames cover encoder delay and end padding without extending source limits
+    return (
+        sample_rate in _MP3_SAMPLE_RATES
+        and math.isfinite(duration)
+        and _MIN_AUDIO_SECONDS <= duration <= _MAX_AUDIO_SECONDS + 2 * 1152 / sample_rate
+    )
 
 
 class DownloadError(Exception):
@@ -132,9 +142,9 @@ class Mp3Downloader:
                     "-select_streams",
                     "a:0",
                     "-show_entries",
-                    "stream=codec_name:format=duration",
+                    "stream=codec_name,sample_rate:format=duration",
                     "-of",
-                    "default=noprint_wrappers=1:nokey=1",
+                    "csv=p=0",
                     str(output),
                 ],
                 check=True,
@@ -147,13 +157,14 @@ class Mp3Downloader:
             raise DownloadError("audio verification failed") from error
         lines = probe.stdout.strip().splitlines()
         try:
+            codec, raw_sample_rate = lines[0].split(",")
+            sample_rate = int(raw_sample_rate)
             output_duration = float(lines[1])
         except (IndexError, ValueError) as error:
             raise DownloadError("invalid mp3 duration") from error
         if (
-            lines[0] != "mp3"
-            or not math.isfinite(output_duration)
-            or not _MIN_AUDIO_SECONDS <= output_duration <= _MAX_AUDIO_SECONDS
+            codec != "mp3"
+            or not valid_mp3_duration(output_duration, sample_rate)
             or abs(output_duration - duration) > max(5, duration * 0.02)
             or not output.is_file()
             or output.stat().st_size == 0

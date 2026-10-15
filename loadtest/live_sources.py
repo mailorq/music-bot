@@ -28,6 +28,7 @@ from music_bot.catalog.url_parser import (
 )
 from music_bot.catalog.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
 from music_bot.config import Settings
+from music_bot.media.download import valid_mp3_duration
 from music_bot.models import Provider, Track
 
 _DIRECT_GROUPS = (
@@ -221,7 +222,7 @@ def check_audio(track: Track) -> Result:
                     "-v",
                     "error",
                     "-show_entries",
-                    "stream=codec_type,codec_name:stream_disposition=attached_pic:format=duration:format_tags=title,artist",
+                    "stream=codec_type,codec_name,sample_rate:stream_disposition=attached_pic:format=duration:format_tags=title,artist",
                     "-of",
                     "json",
                     str(Path(directory) / "track.mp3"),
@@ -234,7 +235,11 @@ def check_audio(track: Track) -> Result:
             media = json.loads(probe.stdout)
             audio = [s for s in media.get("streams", []) if s.get("codec_type") == "audio"]
             duration = float(media.get("format", {}).get("duration", 0))
-            if len(audio) != 1 or audio[0].get("codec_name") != "mp3" or not 30 <= duration <= 1200:
+            if (
+                len(audio) != 1
+                or audio[0].get("codec_name") != "mp3"
+                or not valid_mp3_duration(duration, int(audio[0].get("sample_rate", 0)))
+            ):
                 raise ValueError("unexpected audio format or duration")
             result["duration_seconds"] = round(duration)
             result["artwork_expected"] = track.artwork_url is not None

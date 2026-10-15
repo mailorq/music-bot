@@ -90,7 +90,7 @@ def test_download_uses_native_mp3_encoder(
         if command[0] == "ffmpeg":
             Path(command[-1]).write_bytes(b"mp3")
             return subprocess.CompletedProcess(command, 0)
-        return subprocess.CompletedProcess(command, 0, stdout=f"mp3\n{probed_duration}.0\n")
+        return subprocess.CompletedProcess(command, 0, stdout=f"mp3,44100\n{probed_duration}.0\n")
 
     monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
     monkeypatch.setattr(download.subprocess, "run", fake_run)
@@ -415,7 +415,7 @@ def test_invalid_cover_retries_conversion_without_cover(
 
     def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if command[0] == "ffprobe":
-            return subprocess.CompletedProcess(command, 0, stdout="mp3\n60.0\n")
+            return subprocess.CompletedProcess(command, 0, stdout="mp3,44100\n60.0\n")
         calls.append(command)
         if str(artwork) in command:
             raise subprocess.CalledProcessError(1, command)

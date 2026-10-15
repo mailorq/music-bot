@@ -91,6 +91,8 @@ Short-link calls have two-second deadlines and do not follow arbitrary redirects
 
 The media child has a 450-second wall deadline; Celery has a 600-second hard limit. Source, MP3 and artwork limits are 100 MiB, 50 MiB and 2 MiB. ffmpeg accepts local file/pipe protocols for conversion. Artwork failure permits an audio-only output.
 
+Source duration remains strictly 30-1200 seconds. The MP3 container duration may include encoder delay and end padding; verification allows at most two 1152-sample frames beyond the output ceiling, calculated from the encoded sample rate. ffmpeg still limits audio content to 1200 seconds.
+
 ### Configuration and perimeter
 
 Application containers run as UID 10001 with read-only rootfs, dropped capabilities, no-new-privileges and PID/CPU/memory bounds. A native Linux wrapper sets `PR_SET_PDEATHSIG` for Python, ffmpeg and ffprobe children. This controls lifetime; children share the service privilege and network boundary.
@@ -205,3 +207,5 @@ docker compose --env-file loadtest/.env.example -p music-bot-loadtest -f compose
 ```
 
 Only remove volumes belonging to the disposable test project. Record webhook latency separately from stub polling, accepted jobs separately from backpressure, completed media, queue delay, RSS/CPU, tmpfs, pool use and dependency faults. Two media slots complete at most `2 / mean complete-job seconds` jobs per second. The 15,000 RPS figure is outside the current single-host capacity contract. Rust/PyO3 or gRPC requires profiling that shows a CPU or service boundary they can improve.
+
+Ingress HTTP 503 responses remain load-test failures and identify rejected updates. Outcome polling runs only after an accepted webhook; a rejected first download is not replayed by the test. Controlled saturation runs must report rejected requests separately from successful searches and completed media.
