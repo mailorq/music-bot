@@ -6,6 +6,7 @@ x-logging: &bounded-logging
 
 x-app: &app
   build: .
+  init: true
   read_only: true
   user: "10001:10001"
   cap_drop: [ALL]

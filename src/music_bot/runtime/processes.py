@@ -1,4 +1,5 @@
 import asyncio
+import os
 import shutil
 import subprocess
 import sys
@@ -12,33 +13,81 @@ def python_child(module: str) -> list[str]:
     return [shutil.which("python-guard") or sys.executable, "-m", module]
 
 
+def _child_environment() -> dict[str, str]:
+    return {**os.environ, "MUSIC_BOT_PARENT_PID": str(os.getpid())}
+
+
+async def _settle[T](task: asyncio.Task[T]) -> bool:
+    interrupted = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            interrupted = True
+    return interrupted
+
+
 @asynccontextmanager
 async def python_process(module: str) -> AsyncIterator[asyncio.subprocess.Process]:
-    process = await asyncio.create_subprocess_exec(
-        *python_child(module),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
+    command = python_child(module)
+    guarded = os.path.basename(command[0]) == "python-guard"
+    spawn = asyncio.create_task(
+        asyncio.create_subprocess_exec(
+            *command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=_child_environment(),
+            start_new_session=os.name == "posix",
+        )
     )
+    interrupted = await _settle(spawn)
+    process = spawn.result()
     try:
+        if interrupted:
+            raise asyncio.CancelledError
         yield process
     finally:
         if process.stdin is not None:
             process.stdin.close()
         if process.returncode is None:
             with suppress(ProcessLookupError):
-                process.kill()
-        # keep the slot reserved until pipes drain and the child exits
+                if guarded:
+                    process.terminate()
+                else:
+                    process.kill()
+        # the native supervisor exits after all owned descendants have been reaped
         cleanup = asyncio.create_task(process.communicate())
-        interrupted = False
-        while not cleanup.done():
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                interrupted = True
+        interrupted = await _settle(cleanup)
         cleanup.result()
         if interrupted:
             raise asyncio.CancelledError
+
+
+def run_python_sync(
+    module: str, payload: bytes, timeout: float, arguments: tuple[str, ...] = ()
+) -> None:
+    command = [*python_child(module), *arguments]
+    guarded = os.path.basename(command[0]) == "python-guard"
+    with subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=_child_environment(),
+        start_new_session=os.name == "posix",
+    ) as process:
+        try:
+            process.communicate(payload, timeout=timeout)
+            if process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, command)
+        finally:
+            if process.poll() is None:
+                if guarded:
+                    process.terminate()
+                else:
+                    process.kill()
+            process.communicate()
 
 
 async def run_python(

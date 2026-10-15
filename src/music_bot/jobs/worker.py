@@ -2,7 +2,6 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
@@ -26,7 +25,7 @@ from music_bot.jobs.publication import publisher_connection
 from music_bot.jobs.queue import create_celery
 from music_bot.models import Track
 from music_bot.runtime.logging import configure_logging, shutdown_logging
-from music_bot.runtime.processes import python_child
+from music_bot.runtime.processes import run_python_sync
 from music_bot.storage.postgres import (
     claim_download,
     create_sync_sessions,
@@ -193,13 +192,11 @@ def _notify_failure(chat_id: int) -> None:
 
 
 def _prepare_mp3(track: Track, directory: Path) -> Path:
-    subprocess.run(
-        [*python_child("music_bot.media.job"), str(directory)],
-        input=orjson.dumps(track.model_dump(mode="json")),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=True,
+    run_python_sync(
+        "music_bot.media.job",
+        orjson.dumps(track.model_dump(mode="json")),
         timeout=_MEDIA_TIMEOUT_SECONDS,
+        arguments=(str(directory),),
     )
     output = directory / "track.mp3"
     if not output.is_file() or not 0 < output.stat().st_size <= 50 * 1024 * 1024:

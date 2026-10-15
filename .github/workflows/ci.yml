@@ -89,60 +89,14 @@ jobs:
           -c:a libmp3lame -f mp3 /tmp/check.mp3 &&
           test "$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name
           -of default=noprint_wrappers=1:nokey=1 /tmp/check.mp3)" = mp3'
-      - name: media process death smoke
-        run: |
-          docker run --rm -i --entrypoint python music-bot:ci - <<'PY'
-          import subprocess
-          import sys
-          import time
-          from pathlib import Path
-
-          child_code = (
-              "import subprocess,time; "
-              "p=subprocess.Popen(['ffmpeg','-hide_banner','-loglevel','error',"
-              "'-re','-f','lavfi','-i','sine=frequency=440','-f','null','-'],"
-              "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
-              "print(p.pid,flush=True); time.sleep(30)"
-          )
-          parent = subprocess.Popen([sys.executable, "-c", child_code], stdout=subprocess.PIPE, text=True)
-          assert parent.stdout is not None
-          child_pid = int(parent.stdout.readline())
-          state_file = Path(f"/proc/{child_pid}/stat")
-          def running():
-              try:
-                  return state_file.read_text().split()[2] != "Z"
-              except FileNotFoundError:
-                  return False
-          time.sleep(0.2)
-          assert running()
-          parent.kill()
-          parent.wait(timeout=3)
-          for _ in range(30):
-              if not running():
-                  break
-              time.sleep(0.1)
-          else:
-              raise AssertionError("ffmpeg survived worker death")
-          python_code = (
-              "import subprocess,time; "
-              "p=subprocess.Popen(['python-guard','-c','import time; time.sleep(30)']); "
-              "print(p.pid,flush=True); time.sleep(30)"
-          )
-          parent = subprocess.Popen([sys.executable, "-c", python_code], stdout=subprocess.PIPE, text=True)
-          assert parent.stdout is not None
-          child_pid = int(parent.stdout.readline())
-          state_file = Path(f"/proc/{child_pid}/stat")
-          time.sleep(0.2)
-          assert running()
-          parent.kill()
-          parent.wait(timeout=3)
-          for _ in range(30):
-              if not running():
-                  break
-              time.sleep(0.1)
-          else:
-              raise AssertionError("python child survived worker death")
-          PY
+      - name: media process lifetime smoke
+        timeout-minutes: 3
+        run: >-
+          docker run --rm --init --network none --read-only --cap-drop ALL
+          --security-opt no-new-privileges --memory 512m --cpus 1 --pids-limit 128
+          --tmpfs /tmp:size=64m,mode=1777 -e DENO_DIR=/tmp/deno
+          --mount "type=bind,source=$PWD/loadtest,target=/loadtest,readonly"
+          --entrypoint python music-bot:ci /loadtest/scenarios/process_lifetime.py
       - name: compose runtime smoke
         timeout-minutes: 10
         env:

@@ -17,11 +17,11 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.14-slim
-COPY --from=deno /deno /usr/local/bin/deno
+COPY --from=deno /deno /usr/local/libexec/deno
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libmp3lame \
-    && deno --version \
+    && /usr/local/libexec/deno --version \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 app \
     && mkdir -p /var/log/music-bot /loadtest \
@@ -29,6 +29,7 @@ RUN apt-get update \
 COPY --from=media-guard /ffmpeg_guard /usr/local/bin/ffmpeg
 COPY --from=media-guard /ffmpeg_guard /usr/local/bin/ffprobe
 COPY --from=media-guard /ffmpeg_guard /usr/local/bin/python-guard
+COPY --from=media-guard /ffmpeg_guard /usr/local/bin/deno
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY alembic.ini ./

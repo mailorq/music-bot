@@ -34,7 +34,9 @@ Terminal rows expire after seven days. Reconciliation must happen within that re
 
 YouTube Music, Spotify and SoundCloud have one guarded persistent SDK process each. The parent validates required readiness, request IDs, operation/provider identity and 4 KiB / 64 KiB IPC frames. Spotify search/direct lookup share the same client/token cache. Warmup is ten seconds, search four seconds and SDK lookup eight seconds; waiting is part of the deadline.
 
-Cancellation kills, drains and reaps before locks or provider capacity are released. One bot-owned metadata slot bounds transient Bandcamp/YouTube/direct extractor overlap in the 512 MiB bot. These child processes share UID, environment and cgroup; they provide lifetime isolation, not separate security privileges.
+The native supervisor arms parent-death signals, owns a target process group and adopts orphaned descendants. It holds the target PID until group termination is issued, then reaps descendants before exit. Python, Deno, ffmpeg and ffprobe use this supervisor; Deno's real executable resides under `/usr/local/libexec`. Launchers pass the expected parent PID, and cancellation waits for both subprocess creation and cleanup. This prevents metadata capacity from being released while owned descendants remain. Container init reaps a supervisor orphaned by caller death.
+
+One bot-owned metadata slot bounds transient Bandcamp/YouTube/direct extractor overlap in the 512 MiB bot. Each guarded invocation adds a small native supervisor process. Children share the service UID, environment, cgroup and network boundary; privilege isolation requires separate deployment controls.
 
 HTTP failures and broken SDK transport are operational failures for the shared host circuit. Explicit invalid-track replies remain semantic rejections. Flat YouTube fallback entries supply validated single-video identities without per-video expansion. Full extraction belongs to the downloader. Spotify/iTunes audio candidates must also match catalog duration within five seconds or two percent, whichever is greater; duration is checked again after full extraction.
 
