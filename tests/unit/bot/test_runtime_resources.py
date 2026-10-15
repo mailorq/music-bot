@@ -7,32 +7,43 @@ from music_bot.config import Settings
 
 
 @pytest.mark.asyncio
-async def test_shutdown_closes_all_resources_after_one_close_fails() -> None:
+@pytest.mark.parametrize("shared_redis", [False, True])
+@pytest.mark.parametrize("failed_resource", ["direct", "providers", "rate"])
+async def test_shutdown_closes_all_resources_after_one_close_fails(
+    shared_redis: bool, failed_resource: str
+) -> None:
     calls: list[str] = []
 
     class Resource:
-        def __init__(self, name: str, fail: bool = False) -> None:
+        def __init__(self, name: str) -> None:
             self.name = name
-            self.fail = fail
 
         async def aclose(self) -> None:
             calls.append(self.name)
-            if self.fail:
+            if self.name == failed_resource:
                 raise OSError("close failed")
 
         async def dispose(self) -> None:
             calls.append(self.name)
 
     app = MusicBot.__new__(MusicBot)
-    app.redis = Resource("rate", fail=True)
-    app.cache_redis = Resource("cache")
+    app.redis = Resource("rate")
+    app.cache_redis = app.redis if shared_redis else Resource("cache")
     app.engine = Resource("database")
     app.search = Resource("providers")
+    app.direct = Resource("direct")
 
-    with pytest.raises(OSError, match="close failed"):
+    with pytest.raises(OSError, match="close failed") as caught:
         await app._close_resources()
 
-    assert calls == ["providers", "rate", "cache", "database"]
+    assert caught.value.__context__ is None
+    assert calls == [
+        "direct",
+        "providers",
+        "rate",
+        *([] if shared_redis else ["cache"]),
+        "database",
+    ]
 
 
 async def test_webhook_startup_failure_closes_warmed_providers_and_bot_session(
