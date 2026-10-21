@@ -36,6 +36,7 @@ from music_bot.storage.postgres import (
     purge_terminal_downloads,
     retry_dispatch,
 )
+from music_bot.storage.sync_database import database_session
 
 logger = logging.getLogger(__name__)
 _TEMP_NAME = re.compile(r"^music-bot-([0-9]+)-")
@@ -208,7 +209,7 @@ def run_download(job_id: str) -> None:
     started = monotonic()
     _cleanup_orphaned_downloads()
     parsed_id = uuid.UUID(job_id)
-    with sessions() as session:
+    with database_session(sessions) as session:
         job = claim_download(session, parsed_id)
     if job is None:
         return
@@ -227,11 +228,11 @@ def run_download(job_id: str) -> None:
         track = Track.model_validate_json(orjson.dumps(job.track_data))
         with TemporaryDirectory(prefix=f"music-bot-{os.getpid()}-") as directory:
             path = _prepare_mp3(track, Path(directory))
-            with sessions() as session:
+            with database_session(sessions) as session:
                 mark_delivery_started(session, parsed_id, job.attempts)
             file_id = _send_audio(job.chat_id, track, path)
     except RetryableDeliveryError as error:
-        with sessions() as session:
+        with database_session(sessions) as session:
             retrying = fail_download(
                 session,
                 parsed_id,
@@ -243,7 +244,7 @@ def run_download(job_id: str) -> None:
             _notify_failure(job.chat_id)
         return
     except httpx.ConnectError, httpx.ConnectTimeout:
-        with sessions() as session:
+        with database_session(sessions) as session:
             retrying = fail_download(
                 session, parsed_id, job.attempts, "telegram_connection", retry_delay_seconds=15
             )
@@ -261,7 +262,7 @@ def run_download(job_id: str) -> None:
         DeliveryUnknownError,
     ):
         logger.warning("telegram delivery result unknown", extra={"job_id": job_id})
-        with sessions() as session:
+        with database_session(sessions) as session:
             fail_download(session, parsed_id, job.attempts, "delivery_unknown")
         return
     except Exception as error:
@@ -269,13 +270,13 @@ def run_download(job_id: str) -> None:
             "download job failed",
             extra={"job_id": job_id, "error_type": type(error).__name__},
         )
-        with sessions() as session:
+        with database_session(sessions) as session:
             fail_download(session, parsed_id, job.attempts, type(error).__name__[:64])
         _notify_failure(job.chat_id)
         return
     for _ in range(2):
         try:
-            with sessions() as session:
+            with database_session(sessions) as session:
                 finish_download(session, parsed_id, job.attempts, file_id)
             logger.info(
                 "download sent", extra={"job_id": job_id, "duration_seconds": monotonic() - started}
@@ -287,7 +288,7 @@ def run_download(job_id: str) -> None:
 
 
 def dispatch_downloads() -> None:
-    with sessions() as session:
+    with database_session(sessions) as session:
         ids = due_downloads(session)
     for job_id in ids:
         try:
@@ -307,7 +308,7 @@ def dispatch_downloads() -> None:
                 extra={"job_id": str(job_id), "error_type": type(error).__name__},
             )
             try:
-                with sessions() as session:
+                with database_session(sessions) as session:
                     retry_dispatch(session, job_id)
             except Exception as retry_error:
                 logger.error(
@@ -320,7 +321,7 @@ def dispatch_downloads() -> None:
 
 
 def purge_downloads() -> None:
-    with sessions() as session:
+    with database_session(sessions) as session:
         removed = purge_terminal_downloads(session)
     if removed:
         logger.info("expired download jobs removed", extra={"count": removed})

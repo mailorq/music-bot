@@ -10,7 +10,6 @@ from sqlalchemy import (
     Integer,
     String,
     case,
-    create_engine,
     delete,
     event,
     func,
@@ -26,11 +25,12 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from sqlalchemy.pool import ConnectionPoolEntry
 
 from music_bot.config import DOWNLOAD_TASK_TIME_LIMIT_SECONDS
 from music_bot.models import Track
+from music_bot.storage.sync_database import create_sync_sessions as create_sync_sessions
 
 _DOWNLOAD_LEASE_SECONDS = DOWNLOAD_TASK_TIME_LIMIT_SECONDS + 120
 _MAX_ACTIVE_DOWNLOADS = 20
@@ -109,18 +109,6 @@ def create_async_sessions(url: str) -> tuple[async_sessionmaker[AsyncSession], A
     )
     event.listen(engine.sync_engine, "invalidate", _abort_invalidated_connection)
     return async_sessionmaker(engine, expire_on_commit=False), engine
-
-
-def create_sync_sessions(url: str) -> sessionmaker[Session]:
-    engine = create_engine(
-        url,
-        pool_pre_ping=True,
-        pool_size=4,
-        max_overflow=4,
-        pool_timeout=1,
-        connect_args={"connect_timeout": 3, "options": "-c statement_timeout=3000"},
-    )
-    return sessionmaker(engine, expire_on_commit=False)
 
 
 async def enqueue_download(

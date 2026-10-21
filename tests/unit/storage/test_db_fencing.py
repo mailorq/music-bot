@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from music_bot.config import DOWNLOAD_TASK_TIME_LIMIT_SECONDS
-from music_bot.storage import postgres as db
+from music_bot.storage import sync_database as db
 from music_bot.storage.postgres import DownloadJob, claim_download, fail_download, finish_download
 
 
@@ -75,6 +75,8 @@ def test_sync_database_calls_have_deadlines(monkeypatch: pytest.MonkeyPatch) -> 
     sessionmaker = MagicMock()
     monkeypatch.setattr(db, "create_engine", create_engine)
     monkeypatch.setattr(db, "sessionmaker", sessionmaker)
+    listen = MagicMock()
+    monkeypatch.setattr(db.event, "listen", listen)
 
     db.create_sync_sessions("postgresql+psycopg://test")
 
@@ -84,3 +86,4 @@ def test_sync_database_calls_have_deadlines(monkeypatch: pytest.MonkeyPatch) -> 
         "options": "-c statement_timeout=3000",
     }
     sessionmaker.assert_called_once_with(engine, expire_on_commit=False)
+    listen.assert_called_once_with(engine, "do_connect", db._connect)

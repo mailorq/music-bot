@@ -20,6 +20,8 @@ Each publication owns a connection under a five-second POSIX main-thread deadlin
 
 Hard invalidation of an asyncpg connection terminates its transport before pool cleanup. It cannot hold admission slots while waiting for an unavailable server to process cancellation. Normal connection return remains managed by SQLAlchemy contexts. An ambiguous INSERT/commit retains the Redis quota reservation.
 
+`storage/sync_database.py` owns worker session scopes and the psycopg wait adapter. A five-second monotonic budget starts before checkout and includes pre-ping, statements, commit, rollback and session closure. Nested scopes retain the earlier deadline. Timeout or interrupted waits close the connection before SQLAlchemy cleanup; a failed pre-ping cannot start a reconnect after expiry. The adapter checks the same budget before each resolved-address connection attempt. Pool checkout is one second, each connection attempt three seconds and server statement execution three seconds. An in-flight connection attempt can extend the scope to eight seconds. Blocking system DNS resolution precedes these socket waits and needs a bounded resolver or numeric `hostaddr` for a complete wall-clock bound. Closing a connection does not establish whether COMMIT reached the server.
+
 Workers lock the row, reject live leases and early retries, and fence transitions by attempt. The 720-second lease outlives the 600-second hard task limit. Media preparation is bounded to 450 seconds.
 
 ## delivery boundary
