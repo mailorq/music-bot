@@ -222,7 +222,7 @@ def check_audio(track: Track) -> Result:
                     "-v",
                     "error",
                     "-show_entries",
-                    "stream=codec_type,codec_name,sample_rate:stream_disposition=attached_pic:format=duration:format_tags=title,artist",
+                    "stream=codec_type,codec_name,sample_rate:stream_disposition=attached_pic:format=duration:format_tags",
                     "-of",
                     "json",
                     str(Path(directory) / "track.mp3"),
@@ -249,8 +249,23 @@ def check_audio(track: Track) -> Result:
             )
             tags = media.get("format", {}).get("tags", {})
             result["title_tag"] = tags.get("title") == track.title
-            result["artist_tag"] = tags.get("artist") == track.artist
-            if not result["title_tag"] or not result["artist_tag"]:
+            credits = track.metadata.artists if track.metadata else ()
+            result["artist_tag"] = tags.get("artist") == (
+                "; ".join(credits) if credits else track.artist
+            )
+            expected = {"source_url": track.url}
+            if track.isrc:
+                expected["isrc"] = track.isrc
+            if track.metadata:
+                if track.metadata.album:
+                    expected["album"] = track.metadata.album
+                if track.metadata.release_date:
+                    expected["release_date"] = track.metadata.release_date
+            folded_tags = {key.casefold(): value for key, value in tags.items()}
+            result["catalog_tags"] = all(
+                folded_tags.get(key) == value for key, value in expected.items()
+            )
+            if not result["title_tag"] or not result["artist_tag"] or not result["catalog_tags"]:
                 result.update(status="failed", error="unexpected mp3 tags")
         result["temporary_directory_removed"] = not Path(directory).exists()
     except Exception as error:
