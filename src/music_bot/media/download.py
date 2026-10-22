@@ -205,8 +205,8 @@ class Mp3Downloader:
                     "1:v:0",
                     "-c:v",
                     "mjpeg",
-                    "-frames:v:0",
-                    "1",
+                    "-filter:v:0",
+                    "trim=end_frame=1",
                     "-disposition:v",
                     "attached_pic",
                 ]

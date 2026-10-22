@@ -119,10 +119,11 @@ def test_slow_cover_releases_http_stream(
     reason="native production image required",
 )
 @pytest.mark.parametrize(
-    ("suffix", "size"), [("png", 64), ("jpg", 64), ("webp", 64), ("png", 2050)]
+    ("suffix", "size", "frames"),
+    [("png", 64, 1), ("jpg", 64, 1), ("webp", 64, 1), ("png", 2050, 1), ("jpg", 64, 2)],
 )
 def test_native_cover_and_mp3_attachment(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, suffix: str, size: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, suffix: str, size: int, frames: int
 ) -> None:
     from music_bot.media.download import Mp3Downloader
     from music_bot.models import Provider, Track
@@ -139,12 +140,16 @@ def test_native_cover_and_mp3_attachment(
             f"color=red:s={size}x{size}",
             "-frames:v",
             "1",
+            "-threads",
+            "1",
+            "-filter_threads",
+            "1",
             str(image),
         ],
         check=True,
         timeout=5,
     )
-    data = image.read_bytes()
+    data = image.read_bytes() * frames
     client_type = httpx.Client
 
     class Raw(httpx.SyncByteStream):
@@ -170,7 +175,20 @@ def test_native_cover_and_mp3_attachment(
     assert cover is not None
     source = tmp_path / "source.wav"
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1", str(source)],
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=30",
+            "-threads",
+            "1",
+            "-filter_threads",
+            "1",
+            str(source),
+        ],
         check=True,
         timeout=5,
     )
@@ -192,7 +210,7 @@ def test_native_cover_and_mp3_attachment(
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=codec_name,width,height:stream_disposition=attached_pic",
+            "stream=codec_name,width,height:stream_disposition=attached_pic:format=duration",
             "-of",
             "json",
             str(output),
@@ -202,6 +220,8 @@ def test_native_cover_and_mp3_attachment(
         text=True,
         timeout=5,
     )
-    stream = json.loads(probe.stdout)["streams"][0]
+    media = json.loads(probe.stdout)
+    stream = media["streams"][0]
     assert stream["codec_name"] == "mjpeg" and stream["width"] == stream["height"] == 64
     assert stream["disposition"]["attached_pic"] == 1
+    assert 30 <= float(media["format"]["duration"]) <= 30.1
