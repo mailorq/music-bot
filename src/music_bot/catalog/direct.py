@@ -15,7 +15,7 @@ from music_bot.catalog.gate import ProviderGate, ProviderUnavailable
 from music_bot.catalog.sdk.provider import SDKBusy, SDKProvider, SDKUnavailable
 from music_bot.models import DirectTrackUrl, Provider, Track
 from music_bot.runtime.metrics import DIRECT_PROVIDER_REQUESTS
-from music_bot.runtime.processes import METADATA_PROCESS_PARALLELISM, run_python
+from music_bot.runtime.processes import METADATA_PROCESS_PARALLELISM, ProcessBusy, run_python
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ class DirectResolver:
             self._gate.succeeded(direct.provider)
             DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "ok").inc()
             return track
-        except SDKBusy as error:
+        except (SDKBusy, ProcessBusy) as error:
             DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "busy").inc()
             raise DirectMetadataBusy("provider is busy") from error
         except TimeoutError as error:

@@ -14,7 +14,7 @@ from music_bot.catalog.sdk.provider import SDKProvider
 from music_bot.catalog.search import SearchBusyError, SearchService
 from music_bot.catalog.url_parser import parse_direct_track_url
 from music_bot.models import Provider
-from music_bot.runtime.processes import run_python
+from music_bot.runtime.processes import ProcessBusy, run_python
 
 
 @pytest.fixture
@@ -67,6 +67,7 @@ async def test_search_reaps_child_before_releasing_provider_slot(
         await asyncio.wait_for(request, timeout=2)
     assert processes and all(process.returncode is not None for process in processes)
     assert not service._running
+    assert gate._failures["bandcamp"] == (1 if action == "timeout" else 0)
     host = await gate.acquire(Provider.BANDCAMP, timeout=0.05)
     gate.release(host)
     if action == "shutdown":
@@ -157,7 +158,7 @@ async def test_shared_extractor_capacity_bounds_children_and_waiting_deadline(
         async with asyncio.timeout(2):
             while len(processes) != 2:
                 await asyncio.sleep(0.01)
-        with pytest.raises(TimeoutError):
+        with pytest.raises(ProcessBusy):
             await run_python("test", b"", timeout=0.05, slots=slots)
         assert len(processes) == 2 and slots.locked()
     finally:
@@ -167,6 +168,39 @@ async def test_shared_extractor_capacity_bounds_children_and_waiting_deadline(
     assert all(process.returncode is not None for process in processes)
     async with asyncio.timeout(0.1), slots:
         pass
+
+
+async def test_running_direct_extractor_does_not_open_another_provider_circuit(
+    children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+) -> None:
+    processes, started = children
+    slots = asyncio.Semaphore(1)
+    gate = ProviderGate()
+    gate.failed(Provider.BANDCAMP)
+    service = SearchService([BandcampAdapter(slots)], gate=gate)
+    resolver = DirectResolver(None, None, gate=gate, extractor_slots=slots)
+    owner = asyncio.create_task(
+        resolver.resolve(parse_direct_track_url("https://www.youtube.com/watch?v=abcdefghijk"))
+    )
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(
+                *(service.search("test track", 1) for _ in range(3)), return_exceptions=True
+            ),
+            timeout=1,
+        )
+        assert all(isinstance(outcome, SearchBusyError) for outcome in outcomes)
+        assert len(processes) == 1 and not owner.done() and slots.locked()
+        assert gate._failures["bandcamp"] == 1 and gate._open_until["bandcamp"] == 0
+        assert gate._failures["youtube"] == 0
+    finally:
+        owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+        await service.aclose()
+        await resolver.aclose()
+    assert owner.cancelled() and processes[0].returncode is not None
+    assert not slots.locked() and not resolver._running
 
 
 async def test_direct_sdk_cancellation_reaps_child_before_releasing_slot(

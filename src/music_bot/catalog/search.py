@@ -11,6 +11,7 @@ from music_bot.catalog.providers import SearchBackend
 from music_bot.catalog.sdk.provider import SDKBusy
 from music_bot.models import Provider, Track
 from music_bot.runtime.metrics import PROVIDER_LATENCY, PROVIDER_REQUESTS
+from music_bot.runtime.processes import ProcessBusy
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +133,7 @@ class SearchService:
             self._gate.succeeded(provider.name)
             PROVIDER_REQUESTS.labels(provider.name.value, "ok").inc()
             return tracks, True
-        except SDKBusy:
+        except SDKBusy, ProcessBusy:
             PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
         except TimeoutError:
             self._gate.failed(provider.name)

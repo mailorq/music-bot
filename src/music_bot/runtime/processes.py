@@ -9,6 +9,10 @@ from contextlib import asynccontextmanager, nullcontext, suppress
 METADATA_PROCESS_PARALLELISM = 1
 
 
+class ProcessBusy(Exception):
+    pass
+
+
 def python_child(module: str) -> list[str]:
     return [shutil.which("python-guard") or sys.executable, "-m", module]
 
@@ -97,6 +101,9 @@ async def run_python(
     output_limit: int = 64 * 1024,
     slots: asyncio.Semaphore | None = None,
 ) -> bytes:
+    # shared extractor capacity has no local queue behind the provider gate
+    if slots is not None and slots.locked():
+        raise ProcessBusy("metadata process capacity is busy")
     async with asyncio.timeout(timeout), slots if slots is not None else nullcontext():
         async with python_process(module) as process:
             if process.stdin is None or process.stdout is None:
