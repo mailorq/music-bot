@@ -1,12 +1,8 @@
 import math
 import re
-import signal
-import threading
 import unicodedata
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing
 from dataclasses import dataclass
-from types import FrameType
 from typing import Any
 
 from yt_dlp import YoutubeDL
@@ -17,6 +13,7 @@ from music_bot.catalog.url_parser import (
     UnsupportedTrackResource,
     parse_direct_track_url,
 )
+from music_bot.media.deadline import media_deadline as selection_deadline
 from music_bot.media.errors import DownloadError
 from music_bot.models import Provider, Track
 
@@ -28,36 +25,6 @@ _PRESENTATION = frozenset(
 
 class SourceMismatch(DownloadError):
     pass
-
-
-class _SelectionExpired(BaseException):
-    # vendor exception handlers must not turn deadline expiry into retries or empty results
-    pass
-
-
-@contextmanager
-def selection_deadline(seconds: float = 12) -> Iterator[None]:
-    if (
-        not hasattr(signal, "setitimer")
-        or threading.current_thread() is not threading.main_thread()
-    ):
-        raise DownloadError("source selection requires a posix main thread")
-    if signal.getitimer(signal.ITIMER_REAL)[0]:
-        raise DownloadError("source selection cannot replace an active alarm")
-
-    def expire(signum: int, frame: FrameType | None) -> None:
-        raise _SelectionExpired()
-
-    previous = signal.signal(signal.SIGALRM, expire)
-    try:
-        signal.setitimer(signal.ITIMER_REAL, seconds)
-        try:
-            yield
-        except _SelectionExpired:
-            raise DownloadError("source selection timed out") from None
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
 
 
 @dataclass(frozen=True, slots=True)

@@ -93,7 +93,7 @@ Direct input requires HTTPS, exact approved hosts, no credentials, explicit port
 
 Short-link calls have two-second deadlines and do not follow arbitrary redirects. Spotify oEmbed responses are bounded to 16 KiB. Apple HTTP responses are bounded to 64 KiB. Provider identity and playlist-shaped extractor results are checked before media work. Shorts links, sets, private tracks and arbitrary Bandcamp custom domains are outside the contract.
 
-The media child has a 450-second wall deadline; Celery has a 600-second hard limit. Source, MP3 and artwork limits are 100 MiB, 50 MiB and 2 MiB. ffmpeg accepts local file/pipe protocols for conversion. Artwork failure permits an audio-only output.
+The media child has a 450-second wall deadline; Celery has a 600-second hard limit. Source, MP3 and artwork limits are 100 MiB, 50 MiB and 2 MiB. Catalog audio selection has a shared 12-second deadline. Artwork fetching and probing have a separate 12-second total deadline, three-second HTTP timeouts and a five-second probe timeout. Artwork requires identity HTTP encoding, a matching JPEG/PNG/WebP signature, at most 2048 pixels per dimension and a restricted native image demuxer/decoder. ffmpeg accepts local file/pipe protocols for conversion. Artwork failure permits an audio-only output within the media deadline.
 
 Source duration remains strictly 30-1200 seconds. The MP3 container duration may include encoder delay and end padding; verification allows at most two 1152-sample frames beyond the output ceiling, calculated from the encoded sample rate. ffmpeg still limits audio content to 1200 seconds.
 

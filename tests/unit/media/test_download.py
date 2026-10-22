@@ -188,8 +188,9 @@ def test_download_rejects_untrusted_extractor_url(
         download.Mp3Downloader().download(_track(), tmp_path)
 
 
+@pytest.mark.parametrize("failure", [subprocess.CalledProcessError, subprocess.TimeoutExpired])
 def test_invalid_cover_retries_conversion_without_cover(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: type[Exception]
 ) -> None:
     class FakeYdl:
         def __init__(self, options: dict[str, Any]) -> None:
@@ -209,7 +210,7 @@ def test_invalid_cover_retries_conversion_without_cover(
         def prepare_filename(self, info: dict[str, Any]) -> str:
             return str(tmp_path / "source.webm")
 
-    artwork = tmp_path / "artwork"
+    artwork = tmp_path / "artwork.jpg"
     artwork.write_bytes(b"invalid image")
     calls: list[list[str]] = []
 
@@ -218,7 +219,11 @@ def test_invalid_cover_retries_conversion_without_cover(
             return subprocess.CompletedProcess(command, 0, stdout="mp3,44100\n60.0\n")
         calls.append(command)
         if str(artwork) in command:
-            raise subprocess.CalledProcessError(1, command)
+            raise (
+                failure(1, command)
+                if failure is subprocess.CalledProcessError
+                else failure(command, 1)
+            )
         Path(command[-1]).write_bytes(b"mp3")
         return subprocess.CompletedProcess(command, 0)
 

@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlparse
 
-import httpx
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
@@ -13,15 +12,15 @@ from music_bot.catalog.url_parser import (
     UnsupportedTrackResource,
     parse_direct_track_url,
 )
+from music_bot.media.artwork import fetch_artwork, image_input_arguments
 from music_bot.media.errors import DownloadError
 from music_bot.media.matching import select_source, validate_source
 from music_bot.media.tags import metadata_arguments
-from music_bot.models import ARTWORK_HOSTS, Provider, Track
+from music_bot.models import Provider, Track
 
 _MAX_SOURCE_BYTES = 100 * 1024 * 1024
 _MAX_AUDIO_SECONDS = 20 * 60
 _MIN_AUDIO_SECONDS = 30
-_MAX_ARTWORK_BYTES = 2 * 1024 * 1024
 _MP3_SAMPLE_RATES = frozenset({8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000})
 
 
@@ -131,14 +130,14 @@ class Mp3Downloader:
         output = directory / "track.mp3"
         try:
             self._convert(source, output, track, artwork)
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError, subprocess.TimeoutExpired:
             if artwork is None:
                 raise DownloadError("audio conversion failed") from None
             try:
                 self._convert(source, output, track, None)
             except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 raise DownloadError("audio conversion failed") from error
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except OSError as error:
             raise DownloadError("audio conversion failed") from error
         try:
             probe = subprocess.run(
@@ -197,10 +196,21 @@ class Mp3Downloader:
             str(source),
         ]
         if artwork is not None:
-            command.extend(["-protocol_whitelist", "file,pipe", "-i", str(artwork)])
+            command.extend(image_input_arguments(artwork))
         command.extend(["-map", "0:a:0"])
         if artwork is not None:
-            command.extend(["-map", "1:v:0", "-c:v", "mjpeg", "-disposition:v", "attached_pic"])
+            command.extend(
+                [
+                    "-map",
+                    "1:v:0",
+                    "-c:v",
+                    "mjpeg",
+                    "-frames:v:0",
+                    "1",
+                    "-disposition:v",
+                    "attached_pic",
+                ]
+            )
         command.extend(
             [
                 "-c:a",
@@ -284,32 +294,7 @@ class Mp3Downloader:
             raise DownloadError("source file exceeds size limit")
 
     def _download_artwork(self, url: str | None, directory: Path) -> Path | None:
-        if url is None:
-            return None
-        parsed = urlparse(url)
-        if parsed.scheme != "https" or parsed.hostname not in ARTWORK_HOSTS:
-            return None
-        destination = directory / "artwork"
-        try:
-            with httpx.Client(timeout=10, follow_redirects=False) as client:
-                with client.stream("GET", url) as response:
-                    response.raise_for_status()
-                    if response.headers.get("content-type", "").split(";")[0] not in {
-                        "image/jpeg",
-                        "image/png",
-                        "image/webp",
-                    }:
-                        return None
-                    size = 0
-                    with destination.open("wb") as output:
-                        for chunk in response.iter_bytes():
-                            size += len(chunk)
-                            if size > _MAX_ARTWORK_BYTES:
-                                return None
-                            output.write(chunk)
-            return destination
-        except httpx.HTTPError, OSError:
-            return None
+        return fetch_artwork(url, directory, self._ffprobe_path)
 
 
 def _single_info(raw: Any) -> dict[str, Any]:

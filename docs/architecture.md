@@ -73,6 +73,8 @@ There is one bot CPU and two media CPUs/slots in the release topology. Handler a
 
 MP3 at 192 kbit/s for 1200 seconds is about 27.5 MiB. Two media slots can hold nominally 304 MiB source/output/artwork before fragments and process memory. The 512 MiB tmpfs counts against the 1 GiB worker cgroup. The bot has a 512 MiB cgroup; raw SDK allocations precede IPC caps.
 
+Artwork HTTP reads raw identity-encoded bytes up to 2 MiB without redirects or environment proxies. MIME and signature select a fixed JPEG/PNG/WebP demuxer and decoder. Fetch and probe share a 12-second deadline; the native probe has five seconds. Both probing and conversion restrict images to 2048 pixels per dimension, 4 MiPixels and one decoder thread; native individual allocations are capped at 64 MiB. The cgroup bounds aggregate memory. Only one attached picture is encoded. Cover conversion failure or timeout permits one audio-only retry inside the existing media deadline.
+
 Source metadata and ffmpeg content stay within 30-1200 seconds. Encoded MP3 verification reads the actual sample rate and permits at most two 1152-sample frames of encoder padding beyond the upper container-duration bound. The catalog matching tolerance does not expand this absolute output allowance.
 
 Higher throughput needs declared workloads, provider agreements, real download measurements and generator resource accounting. Rust/PyO3 is appropriate only for a profiled Python CPU hotspot with enough batch work to repay FFI overhead. ffmpeg/libmp3lame, RapidFuzz and orjson already perform CPU work natively. gRPC does not remove upstream quotas or make durable delivery atomic. RabbitMQ remains suitable for the bounded job queue; Kafka would require a separate replay/event-stream need.
