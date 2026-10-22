@@ -3,10 +3,11 @@ import os
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import orjson
 import pytest
 from sqlalchemy import delete, select, update
 
-from music_bot.models import Provider, Track
+from music_bot.models import CatalogMetadata, Provider, Track
 from music_bot.storage.postgres import (
     DownloadJob,
     DownloadQueueFull,
@@ -33,6 +34,40 @@ def _track() -> Track:
         artist="Oasis",
         url="https://music.youtube.com/watch?v=sample",
     )
+
+
+async def test_catalog_snapshot_survives_jsonb_and_worker_claim() -> None:
+    sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
+    sync_sessions = create_sync_sessions(os.environ["TEST_DATABASE_SYNC_URL"])
+    key = uuid.uuid4().hex
+    track = _track().model_copy(
+        update={
+            "metadata": CatalogMetadata(
+                artists=("Oasis", "Guest"),
+                album="Catalog album",
+                album_artists=("Various Artists",),
+                release_date="1995-10",
+                track_number=3,
+                disc_number=1,
+                explicit=False,
+            ),
+            "isrc": "GBABC9500001",
+        }
+    )
+    try:
+        queued = await enqueue_download(sessions, key, 5512, 5512, track)
+        with sync_sessions() as session:
+            claimed = claim_download(session, queued.id)
+            assert claimed is not None
+            restored = Track.model_validate_json(orjson.dumps(claimed.track_data))
+        assert restored == track
+        assert restored.metadata is not None and restored.metadata.release_date == "1995-10"
+        assert restored.metadata.artists == ("Oasis", "Guest") and restored.isrc == "GBABC9500001"
+    finally:
+        async with sessions.begin() as session:
+            await session.execute(delete(DownloadJob).where(DownloadJob.request_key == key))
+        await engine.dispose()
+        sync_sessions.kw["bind"].dispose()
 
 
 async def test_concurrent_enqueue_and_claim_preserve_single_job() -> None:
