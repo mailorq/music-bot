@@ -9,6 +9,7 @@ import httpx
 import orjson
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from music_bot.catalog.metadata import apple_metadata, isrc, spotify_metadata, youtube_metadata
 from music_bot.catalog.url_parser import InvalidTrackUrl, parse_direct_track_url
 from music_bot.models import DirectTrackUrl, Provider, Track
 from music_bot.runtime.processes import METADATA_PROCESS_PARALLELISM, run_python
@@ -58,7 +59,7 @@ class YoutubeMusicProvider:
     def search(self, query: str, limit: int) -> list[Track]:
         raw_results = self._client.search(query, filter="songs", limit=limit)
         tracks: list[Track] = []
-        for item in raw_results:
+        for item in raw_results[:limit]:
             try:
                 song = _YtSong.model_validate(item)
                 if not song.artists or not song.video_id or not 30 <= song.duration_seconds <= 1200:
@@ -69,10 +70,11 @@ class YoutubeMusicProvider:
                         provider=self.name,
                         provider_id=song.video_id,
                         title=song.title,
-                        artist=", ".join(artist.name for artist in song.artists),
+                        artist=", ".join(artist.name for artist in song.artists)[:250],
                         url=f"https://music.youtube.com/watch?v={song.video_id}",
                         artwork_url=artwork,
                         duration_seconds=song.duration_seconds,
+                        metadata=youtube_metadata(item),
                     )
                 )
             except ValidationError:
@@ -149,10 +151,14 @@ class SpotifyProvider:
                         provider=self.name,
                         provider_id=parsed.id,
                         title=parsed.name,
-                        artist=", ".join(artist.name for artist in parsed.artists),
+                        artist=", ".join(artist.name for artist in parsed.artists)[:250],
                         url=direct.clean_url,
                         artwork_url=artwork,
                         duration_seconds=parsed.duration_ms // 1000,
+                        metadata=spotify_metadata(item),
+                        isrc=isrc(item.get("external_ids", {}).get("isrc"))
+                        if isinstance(item.get("external_ids"), dict)
+                        else None,
                     )
                 )
             except ValueError:
@@ -171,21 +177,30 @@ class SpotifyProvider:
                 raise ValueError("spotify track identifier is invalid or missing") from error
             raise
         parsed = _SpotifyTrack.model_validate(metadata)
+        linked = metadata.get("linked_from")
+        relinked = isinstance(linked, dict) and linked.get("id") == direct.track_id
         if (
-            parsed.id != direct.track_id
+            (parsed.id != direct.track_id and not relinked)
             or not parsed.artists
             or not 30_000 <= parsed.duration_ms <= 1_200_000
+            or metadata.get("is_playable") is False
+            or bool(metadata.get("restrictions"))
         ):
             raise ValueError("spotify track metadata is invalid")
         return Track(
             provider=self.name,
             provider_id=direct.track_id,
             title=parsed.name,
-            artist=", ".join(artist.name for artist in parsed.artists),
+            artist=", ".join(artist.name for artist in parsed.artists)[:250],
             url=direct.clean_url,
             artwork_url=parsed.album.images[0].url if parsed.album.images else None,
             duration_seconds=parsed.duration_ms // 1000,
             direct=True,
+            metadata=spotify_metadata(metadata),
+            resolved_provider_id=parsed.id if parsed.id != direct.track_id else None,
+            isrc=isrc(metadata.get("external_ids", {}).get("isrc"))
+            if isinstance(metadata.get("external_ids"), dict)
+            else None,
         )
 
     def close(self) -> None:
@@ -329,6 +344,7 @@ class iTunesSearchAdapter:
                         url=parsed.track_view_url,
                         artwork_url=parsed.artwork_url,
                         duration_seconds=parsed.track_time_millis // 1000,
+                        metadata=apple_metadata(item),
                         isrc=(
                             parsed.isrc
                             if parsed.isrc is not None

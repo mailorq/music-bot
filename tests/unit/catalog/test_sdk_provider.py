@@ -134,6 +134,32 @@ async def test_search_and_lookup_share_spotify_client(
         assert processes[0].returncode is not None
 
 
+async def test_rich_search_batches_fit_ipc_and_keep_child_usable(
+    monkeypatch: pytest.MonkeyPatch,
+    sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+) -> None:
+    rich = """
+from music_bot.models import CatalogMetadata
+def rich_search(self, query, limit):
+    metadata = CatalogMetadata(artists=('\\U0001f600'*250,)*20,
+                               album_artists=('\\U0001f600'*250,)*20)
+    return [Track(provider=self.name, provider_id=str(i), title='Song', artist='Artist',
+                  duration_seconds=180, url=self.url, metadata=metadata) for i in range(limit)]
+Fake.search = rich_search
+worker.run()
+"""
+    monkeypatch.setattr(
+        "music_bot.runtime.processes.python_child",
+        lambda _: [sys.executable, "-c", _CHILD.replace("worker.run()", rich)],
+    )
+    async with SDKProvider(Provider.SPOTIFY, SecretStr("id"), SecretStr("secret")) as sdk:
+        batch = await sdk.asearch("test track", 10)
+        assert 0 < len(batch) < 10
+        assert batch[0].metadata is not None and len(batch[0].metadata.artists) == 20
+        assert len(await sdk.asearch("test track", 1)) == 1
+        assert len(sdk_children[0]) == 1 and sdk._sequence == 2
+
+
 @pytest.mark.parametrize("action", ["timeout", "cancel", "shutdown"])
 async def test_stuck_sdk_is_reaped_before_capacity_is_released(
     sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event], action: str

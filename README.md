@@ -4,6 +4,8 @@ Telegram bot for catalog search and direct single-track links from YouTube Music
 
 Bot messages and buttons are in English. Track titles and artist names retain their original language.
 
+Track tags belong to the original catalog entry. Available metadata includes artist and album credits, release date precision, track/disc numbers, explicit flag and ISRC. Missing optional fields remain absent. Downloaded source tags and chapters are discarded before catalog tags are written; an exact `release_date` tag preserves partial dates in ID3v2.3 files.
+
 ## Architecture
 
 ```text

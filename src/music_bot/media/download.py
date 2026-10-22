@@ -14,6 +14,7 @@ from music_bot.catalog.url_parser import (
     UnsupportedTrackResource,
     parse_direct_track_url,
 )
+from music_bot.media.tags import metadata_arguments
 from music_bot.models import ARTWORK_HOSTS, Provider, Track
 
 _MAX_SOURCE_BYTES = 100 * 1024 * 1024
@@ -204,10 +205,7 @@ class Mp3Downloader:
                 str(_MAX_AUDIO_SECONDS),
                 "-id3v2_version",
                 "3",
-                "-metadata",
-                f"title={track.title}",
-                "-metadata",
-                f"artist={track.artist}",
+                *metadata_arguments(track),
                 "-f",
                 "mp3",
                 "-fs",

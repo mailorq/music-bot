@@ -8,7 +8,10 @@ from music_bot.models import Track
 def run() -> None:
     if len(sys.argv) != 2:
         raise ValueError("media directory is required")
-    track = Track.model_validate_json(sys.stdin.buffer.read(8193))
+    payload = sys.stdin.buffer.read(64 * 1024 + 1)
+    if len(payload) > 64 * 1024:
+        raise ValueError("media request is too large")
+    track = Track.model_validate_json(payload)
     directory = Path(sys.argv[1])
     if not directory.is_dir() or directory.is_symlink():
         raise ValueError("media directory is invalid")

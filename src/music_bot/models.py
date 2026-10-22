@@ -1,5 +1,7 @@
 import unicodedata
+from datetime import date
 from enum import StrEnum
+from typing import Annotated
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -71,6 +73,37 @@ class SearchQuery(BaseModel):
         return normalized
 
 
+type MetadataText = Annotated[str, Field(min_length=1, max_length=250)]
+
+
+class CatalogMetadata(BaseModel):
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    artists: tuple[MetadataText, ...] = Field(default=(), max_length=20)
+    album: MetadataText | None = None
+    album_artists: tuple[MetadataText, ...] = Field(default=(), max_length=20)
+    release_date: str | None = Field(default=None, pattern=r"^\d{4}(-\d{2})?(-\d{2})?$")
+    track_number: int | None = Field(default=None, ge=1, le=9999)
+    track_count: int | None = Field(default=None, ge=1, le=9999)
+    disc_number: int | None = Field(default=None, ge=1, le=999)
+    disc_count: int | None = Field(default=None, ge=1, le=999)
+    explicit: bool | None = None
+
+    @field_validator("release_date")
+    @classmethod
+    def validate_release_date(cls, value: str | None) -> str | None:
+        if value is not None:
+            date.fromisoformat(value + {4: "-01-01", 7: "-01", 10: ""}[len(value)])
+        return value
+
+    @model_validator(mode="after")
+    def validate_text(self) -> CatalogMetadata:
+        for value in (*self.artists, *self.album_artists, self.album):
+            if value is not None and any(unicodedata.category(c) in {"Cc", "Cs"} for c in value):
+                raise ValueError("metadata contains control characters")
+        return self
+
+
 class Track(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
 
@@ -83,6 +116,15 @@ class Track(BaseModel):
     duration_seconds: int = Field(ge=30, le=1200)
     isrc: str | None = Field(default=None, pattern=r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
     direct: bool = False
+    metadata: CatalogMetadata | None = None
+    resolved_provider_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9]{22}$")
+
+    @field_validator("title", "artist")
+    @classmethod
+    def validate_labels(cls, value: str) -> str:
+        if not value.strip() or any(unicodedata.category(c) in {"Cc", "Cs"} for c in value):
+            raise ValueError("track label contains control characters or is empty")
+        return value
 
     @field_validator("artwork_url")
     @classmethod

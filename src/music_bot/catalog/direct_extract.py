@@ -5,6 +5,7 @@ from typing import Any
 import orjson
 from yt_dlp import YoutubeDL
 
+from music_bot.catalog.metadata import extracted_metadata
 from music_bot.catalog.url_parser import parse_direct_track_url
 from music_bot.models import DirectTrackUrl, Provider, Track
 
@@ -67,6 +68,7 @@ def extract(direct: DirectTrackUrl) -> Track:
         artwork_url=info.get("thumbnail"),
         duration_seconds=int(duration),
         direct=True,
+        metadata=extracted_metadata(info),
     )
 
 

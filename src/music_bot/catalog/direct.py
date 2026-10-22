@@ -12,6 +12,7 @@ import orjson
 from pydantic import BaseModel, ConfigDict, Field
 
 from music_bot.catalog.gate import ProviderGate, ProviderUnavailable
+from music_bot.catalog.metadata import apple_metadata
 from music_bot.catalog.sdk.provider import SDKBusy, SDKProvider, SDKUnavailable
 from music_bot.models import DirectTrackUrl, Provider, Track
 from music_bot.runtime.metrics import DIRECT_PROVIDER_REQUESTS
@@ -212,6 +213,7 @@ class DirectResolver:
                     else None
                 ),
                 direct=True,
+                metadata=apple_metadata(item),
             )
         raise DirectMetadataInvalid("apple lookup did not return the requested song")
 

@@ -10,6 +10,8 @@ The bot owns Telegram ingress, strict DTOs, search result sessions and admission
 
 ## data and dispatch
 
+Track snapshots retain optional original-platform metadata through Redis, SDK IPC and JSONB. Old snapshots without those fields remain valid. Spotify relinking requires `linked_from` to match the requested ID; requested and resolved identities are stored separately. Artist lists retain up to 20 bounded credits, with a separate bounded display label. SDK batches may return fewer tracks to fit the fixed 64 KiB frame; media input has a 64 KiB ceiling. Album credits and ISRC are never inferred from another recording. FFmpeg clears inherited global/audio metadata and chapters, then writes only catalog fields; partial release dates also use an exact custom tag.
+
 `download_jobs` stores a unique request key, track snapshot, user/chat, status, attempt, retry availability, dispatch deadline, processing lease, delivery-start marker, result file ID and terminal error code. Indexes serve status/dispatch, status/created and status/updated queries. Job status is pending, processing, sent or failed.
 
 A transaction-scoped advisory lock serializes admission, deduplicates request keys and active direct tracks, and checks the 20-global / 2-user active budget. Redis quota reservation precedes admission; ambiguous commits retain the token. Search cache does not depend on PostgreSQL.

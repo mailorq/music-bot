@@ -56,6 +56,14 @@ def run() -> None:
                 # provider exceptions may contain credentials and response payloads
                 response = SDKResponse(request_id=request.request_id, error="unavailable")
             payload = response.model_dump_json().encode()
+            # a rich search result may reduce the batch size within the fixed ipc budget
+            while (
+                len(payload) + 1 > RESPONSE_LIMIT
+                and response.tracks
+                and not isinstance(request, SDKLookup)
+            ):
+                response.tracks.pop()
+                payload = response.model_dump_json().encode()
             if len(payload) + 1 > RESPONSE_LIMIT:
                 raise ValueError("sdk response frame is too large")
             output.write(payload + b"\n")
