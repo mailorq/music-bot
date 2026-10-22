@@ -131,7 +131,7 @@ A crash between the marker commit and POST can leave an unsent track unknown. Th
 
 | Where | Problem | Solution | Trade-off |
 |---|---|---|---|
-| Metadata/audio | Spotify and iTunes expose metadata for this integration | Match artist/title and bounded duration difference against YouTube | Recording identity is not guaranteed |
+| Metadata/audio | Spotify and iTunes expose metadata for this integration | Search YouTube Music first, then YouTube after successful empty/rejected results; verify title, artists, version and duration before and after download | Conservative matching can reject valid recordings; metadata cannot prove audio identity |
 | Provider runtime | Synchronous SDKs can outlive caller cancellation | Persistent guarded children with strict bounded IPC | Child startup and one-call serialization limit throughput |
 | Job admission | Concurrent replay and overload | Redis reservation plus PostgreSQL advisory admission lock | Durable admissions serialize at the configured 20-per-second cap |
 | Dispatch | Database and broker do not share a transaction | Job row outbox, publisher confirms and repeated due dispatch | At-least-once messages and delayed recovery |

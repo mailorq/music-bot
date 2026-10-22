@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from music_bot.media import download
+from music_bot.media.matching import AudioSource
 from music_bot.models import Provider, Track
 
 
@@ -24,38 +25,51 @@ def _track(provider: Provider = Provider.YOUTUBE_MUSIC) -> Track:
     )
 
 
-@pytest.mark.parametrize("wrong_duration", [60, None, True, float("nan"), 1201, 10**1000])
-def test_catalog_audio_skips_duration_mismatch(
-    monkeypatch: pytest.MonkeyPatch, wrong_duration: object
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"id": "ZrOKjDZOtkA"},
+        {"title": "Oasis Wonderwall Live"},
+        {"duration": 900},
+        {"is_live": True},
+        {"webpage_url": "https://127.0.0.1/test"},
+    ],
+)
+def test_catalog_download_rechecks_actual_download_metadata(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, changes: dict[str, Any]
 ) -> None:
-    class FakeYdl:
+    info = {
+        "id": "abcdefghijk",
+        "title": "Oasis Wonderwall",
+        "duration": 259,
+        "webpage_url": "https://www.youtube.com/watch?v=abcdefghijk",
+    }
+    closed: list[bool] = []
+
+    class Ydl:
         def __init__(self, options: dict[str, Any]) -> None:
             pass
 
-        def __enter__(self) -> FakeYdl:
+        def __enter__(self) -> Ydl:
             return self
 
-        def __exit__(self, *args: object) -> None:
-            pass
+        def __exit__(self, *args: Any) -> None:
+            closed.append(True)
 
-        def extract_info(self, url: str, download: bool) -> dict[str, object]:
-            return {
-                "entries": [
-                    {
-                        "title": "Oasis Wonderwall",
-                        "duration": wrong_duration,
-                        "webpage_url": "https://www.youtube.com/watch?v=abcdefghijk",
-                    },
-                    {
-                        "title": "Oasis Wonderwall",
-                        "duration": 259,
-                        "webpage_url": "https://www.youtube.com/watch?v=ZrOKjDZOtkA",
-                    },
-                ]
-            }
+        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+            assert download and url == info["webpage_url"]
+            return {**info, **changes}
 
-    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
-    assert download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY)).endswith("ZrOKjDZOtkA")
+        def prepare_filename(self, *args: Any) -> str:
+            pytest.fail("changed source must never reach conversion")
+
+    monkeypatch.setattr(
+        download, "select_source", lambda _: AudioSource(info["webpage_url"], info["id"], info)
+    )
+    monkeypatch.setattr(download, "YoutubeDL", Ydl)
+    with pytest.raises(download.DownloadError):
+        download.Mp3Downloader().download(_track(Provider.SPOTIFY), tmp_path)
+    assert closed == [True]
 
 
 @pytest.mark.parametrize(("probed_duration", "valid"), [(259, True), (10, False)])
@@ -150,220 +164,6 @@ def test_download_rejects_unknown_or_invalid_duration(
     monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
     with pytest.raises(download.DownloadError, match="duration"):
         download.Mp3Downloader().download(_track(), tmp_path)
-
-
-def test_spotify_source_requires_matching_title(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeYdl:
-        def __init__(self, options: dict[str, Any]) -> None:
-            pass
-
-        def __enter__(self) -> FakeYdl:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
-            assert url.startswith("ytsearch3:")
-            return {
-                "entries": [
-                    {
-                        "title": "completely different music",
-                        "webpage_url": "https://www.youtube.com/watch?v=ZrOKjDZOtkA",
-                    }
-                ]
-            }
-
-    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
-
-    with pytest.raises(download.DownloadError, match="matching"):
-        download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
-
-
-def test_spotify_source_rejects_karaoke_result(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeYdl:
-        def __init__(self, options: dict[str, Any]) -> None:
-            pass
-
-        def __enter__(self) -> FakeYdl:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
-            return {
-                "entries": [
-                    {
-                        "title": "Oasis Wonderwall karaoke instrumental",
-                        "webpage_url": "https://www.youtube.com/watch?v=sample",
-                    }
-                ]
-            }
-
-    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
-    with pytest.raises(download.DownloadError, match="matching"):
-        download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
-
-
-@pytest.mark.parametrize("suffix", ["remix", "slowed", "instrumental", "live", "cover"])
-def test_spotify_source_rejects_extra_version_terms(
-    monkeypatch: pytest.MonkeyPatch, suffix: str
-) -> None:
-    class FakeYdl:
-        def __init__(self, options: dict[str, Any]) -> None:
-            pass
-
-        def __enter__(self) -> FakeYdl:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
-            return {
-                "entries": [
-                    {
-                        "title": f"Oasis Wonderwall {suffix}",
-                        "webpage_url": "https://www.youtube.com/watch?v=sample",
-                    }
-                ]
-            }
-
-    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
-    with pytest.raises(download.DownloadError, match="matching"):
-        download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
-
-
-def test_spotify_source_accepts_exact_title_with_presentation_terms(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class FakeYdl:
-        def __init__(self, options: dict[str, Any]) -> None:
-            pass
-
-        def __enter__(self) -> FakeYdl:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
-            return {
-                "entries": [
-                    {
-                        "title": "Oasis Wonderwall (Official Audio)",
-                        "duration": 259,
-                        "webpage_url": "https://www.youtube.com/watch?v=sample",
-                    }
-                ]
-            }
-
-    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
-    assert (
-        download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
-        == "https://www.youtube.com/watch?v=sample"
-    )
-
-
-def test_spotify_source_skips_matching_result_without_valid_url(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class FakeYdl:
-        def __init__(self, options: dict[str, Any]) -> None:
-            pass
-
-        def __enter__(self) -> FakeYdl:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
-            return {
-                "entries": [
-                    {"title": "Oasis Wonderwall"},
-                    {
-                        "title": "Oasis Wonderwall Official Audio",
-                        "duration": 259,
-                        "webpage_url": "https://www.youtube.com/watch?v=sample",
-                    },
-                ]
-            }
-
-    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
-    assert (
-        download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
-        == "https://www.youtube.com/watch?v=sample"
-    )
-
-
-@pytest.mark.parametrize(
-    ("artist", "title", "candidate"),
-    [
-        ("!!!", "!!!", "Official Audio"),
-        ("Oasis", "!!!", "Oasis Official Audio"),
-        ("___", "Wonderwall", "___ Wonderwall Official Audio"),
-    ],
-)
-def test_spotify_source_requires_meaningful_artist_and_title(
-    monkeypatch: pytest.MonkeyPatch, artist: str, title: str, candidate: str
-) -> None:
-    class FakeYdl:
-        def __init__(self, options: dict[str, Any]) -> None:
-            pass
-
-        def __enter__(self) -> FakeYdl:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
-            return {
-                "entries": [
-                    {
-                        "title": candidate,
-                        "webpage_url": "https://www.youtube.com/watch?v=sample",
-                    }
-                ]
-            }
-
-    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
-    track = Track.model_validate(
-        {**_track(Provider.SPOTIFY).model_dump(), "artist": artist, "title": title}
-    )
-    with pytest.raises(download.DownloadError, match="matching"):
-        download.Mp3Downloader()._source_url(track)
-
-
-@pytest.mark.parametrize(
-    "source_url",
-    [
-        "https://www.youtube.com:444/watch?v=sample",
-        "https://user@www.youtube.com/watch?v=sample",
-    ],
-)
-def test_spotify_source_rejects_custom_port_and_credentials(
-    monkeypatch: pytest.MonkeyPatch, source_url: str
-) -> None:
-    class FakeYdl:
-        def __init__(self, options: dict[str, Any]) -> None:
-            pass
-
-        def __enter__(self) -> FakeYdl:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
-            assert url.startswith("ytsearch3:")
-            return {"entries": [{"title": "Oasis Wonderwall", "webpage_url": source_url}]}
-
-    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
-    with pytest.raises(download.DownloadError, match="invalid audio source"):
-        download.Mp3Downloader()._source_url(_track(Provider.SPOTIFY))
 
 
 def test_download_rejects_untrusted_extractor_url(

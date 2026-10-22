@@ -1,9 +1,10 @@
 import asyncio
 import re
-from contextlib import closing
+from contextlib import ExitStack, closing
 from functools import partial
 from itertools import islice
 from typing import Any, Protocol, runtime_checkable
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import orjson
@@ -52,9 +53,37 @@ class YoutubeMusicProvider:
         import requests
         from ytmusicapi import YTMusic
 
-        session = requests.Session()
-        session.__dict__["request"] = partial(session.request, timeout=3)
-        self._client = YTMusic(requests_session=session)
+        def validate_search(response: requests.Response, **kwargs: Any) -> None:
+            if response.status_code >= 400:
+                with response:
+                    response.raise_for_status()
+            if urlsplit(response.url).path.rstrip("/").endswith("/youtubei/v1/search"):
+                # hooks run before requests owns cleanup of a fully consumed response
+                with response:
+                    response.raise_for_status()
+                    payload = response.json()
+                    request_body = response.request.body
+                    request_payload = (
+                        orjson.loads(request_body) if isinstance(request_body, (str, bytes)) else {}
+                    )
+                    continuation = "continuation" in request_payload or "continuation" in parse_qs(
+                        urlsplit(response.url).query
+                    )
+                    key = "continuationContents" if continuation else "contents"
+                    if (
+                        not isinstance(payload, dict)
+                        or "error" in payload
+                        or not isinstance(payload.get(key), dict)
+                    ):
+                        raise RuntimeError("invalid youtube music search response")
+
+        with ExitStack() as lifetime:
+            session = lifetime.enter_context(requests.Session())
+            session.trust_env = False
+            session.hooks["response"].append(validate_search)
+            session.__dict__["request"] = partial(session.request, timeout=3)
+            self._client = YTMusic(requests_session=session)
+            self._lifetime = lifetime.pop_all()
 
     def search(self, query: str, limit: int) -> list[Track]:
         raw_results = self._client.search(query, filter="songs", limit=limit)
@@ -82,7 +111,7 @@ class YoutubeMusicProvider:
         return tracks
 
     def close(self) -> None:
-        self._client._session.close()
+        self._lifetime.close()
 
 
 class _SpotifyArtist(_ProviderPayload):

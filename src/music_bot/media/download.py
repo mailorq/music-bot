@@ -1,5 +1,4 @@
 import math
-import re
 import subprocess
 from pathlib import Path
 from typing import Any, cast
@@ -14,6 +13,8 @@ from music_bot.catalog.url_parser import (
     UnsupportedTrackResource,
     parse_direct_track_url,
 )
+from music_bot.media.errors import DownloadError
+from music_bot.media.matching import select_source, validate_source
 from music_bot.media.tags import metadata_arguments
 from music_bot.models import ARTWORK_HOSTS, Provider, Track
 
@@ -33,10 +34,6 @@ def valid_mp3_duration(duration: float, sample_rate: int) -> bool:
     )
 
 
-class DownloadError(Exception):
-    pass
-
-
 class Mp3Downloader:
     def __init__(self, ffmpeg_path: str = "ffmpeg", ffprobe_path: str = "ffprobe") -> None:
         self._ffmpeg_path = ffmpeg_path
@@ -46,7 +43,10 @@ class Mp3Downloader:
         directory.mkdir(parents=True, exist_ok=True)
         if track.direct and not self._valid_direct_identity(track, track.url):
             raise DownloadError("direct track identity is invalid")
-        source_url = self._source_url(track)
+        selected = (
+            select_source(track) if track.provider in {Provider.SPOTIFY, Provider.ITUNES} else None
+        )
+        source_url = selected.url if selected is not None else track.url
         options: dict[str, Any] = {
             "format": "bestaudio/best",
             "outtmpl": str(directory / "source.%(ext)s"),
@@ -65,7 +65,11 @@ class Mp3Downloader:
         }
         try:
             with YoutubeDL(options) as ydl:
-                raw_info = ydl.extract_info(source_url, download=False)
+                raw_info = (
+                    selected.info
+                    if selected is not None
+                    else ydl.extract_info(source_url, download=False)
+                )
                 info = _single_info(raw_info)
                 duration = info.get("duration")
                 if (
@@ -94,12 +98,16 @@ class Mp3Downloader:
                 ):
                     raise DownloadError("direct source identity changed")
                 download_url = (
-                    parse_direct_track_url(webpage_url).clean_url
-                    if track.direct and track.provider not in {Provider.SPOTIFY, Provider.ITUNES}
+                    selected.url
+                    if selected is not None
+                    else parse_direct_track_url(webpage_url).clean_url
+                    if track.direct
                     else webpage_url
                 )
                 downloaded = ydl.extract_info(download_url, download=True)
                 download_info = _single_info(downloaded)
+                if selected is not None:
+                    validate_source(track, download_info, selected.video_id)
                 downloaded_url = download_info.get("webpage_url")
                 if (
                     track.direct
@@ -268,67 +276,6 @@ class Mp3Downloader:
             )
         except ValueError:
             return False
-
-    def _source_url(self, track: Track) -> str:
-        if track.provider not in {Provider.SPOTIFY, Provider.ITUNES}:
-            return track.url
-        query = f"{track.artist} {track.title} audio"
-        try:
-            with YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 10}) as ydl:
-                raw = ydl.extract_info(f"ytsearch3:{query}", download=False)
-        except YtDlpDownloadError as error:
-            raise DownloadError("source search failed") from error
-        if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
-            raise DownloadError("no matching audio source")
-        candidates = [item for item in raw["entries"] if isinstance(item, dict)]
-        if not candidates:
-            raise DownloadError("no matching audio source")
-        artist_words = re.findall(r"\w+", track.artist.casefold())
-        title_words = re.findall(r"\w+", track.title.casefold())
-        if not any(any(character.isalnum() for character in word) for word in artist_words):
-            raise DownloadError("no matching audio source")
-        if not any(any(character.isalnum() for character in word) for word in title_words):
-            raise DownloadError("no matching audio source")
-        expected = sorted(artist_words + title_words)
-        presentation = {
-            "official",
-            "music",
-            "audio",
-            "video",
-            "visualizer",
-            "lyric",
-            "lyrics",
-            "hd",
-            "hq",
-        }
-        ignored = presentation - set(expected)
-        matches = [
-            item
-            for item in candidates
-            if isinstance(item.get("title"), str)
-            and sorted(
-                word for word in re.findall(r"\w+", item["title"].casefold()) if word not in ignored
-            )
-            == expected
-        ]
-        if not matches:
-            raise DownloadError("no matching audio source")
-        for item in matches:
-            duration = item.get("duration")
-            if (
-                isinstance(duration, bool)
-                or not isinstance(duration, (int, float))
-                or not _MIN_AUDIO_SECONDS <= duration <= _MAX_AUDIO_SECONDS
-                or not math.isfinite(duration)
-                or abs(duration - track.duration_seconds) > max(5, track.duration_seconds * 0.02)
-            ):
-                continue
-            webpage_url = item.get("webpage_url")
-            if isinstance(webpage_url, str) and self._valid_source_url(track, webpage_url):
-                return webpage_url
-        if any(isinstance(item.get("webpage_url"), str) for item in matches):
-            raise DownloadError("invalid audio source")
-        raise DownloadError("no matching audio source")
 
     @staticmethod
     def _enforce_source_size(progress: dict[str, Any]) -> None:
