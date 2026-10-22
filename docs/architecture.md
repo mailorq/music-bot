@@ -40,7 +40,7 @@ The native supervisor arms parent-death signals, owns a target process group and
 
 One bot-owned metadata slot bounds transient Bandcamp/YouTube/direct extractor overlap in the 512 MiB bot. Admission to an occupied slot fails immediately as busy; no subprocess starts and the host circuit is unchanged. Process deadlines apply after admission, with slot ownership retained through cleanup. Each guarded invocation adds a small native supervisor process. Children share the service UID, environment, cgroup and network boundary; privilege isolation requires separate deployment controls.
 
-HTTP failures and broken SDK transport are operational failures for the shared host circuit. Explicit invalid-track replies remain semantic rejections. Flat YouTube fallback entries supply validated single-video identities without per-video expansion. Full extraction belongs to the downloader. Spotify/iTunes audio candidates must also match catalog duration within five seconds or two percent, whichever is greater; duration is checked again after full extraction.
+HTTP failures and broken SDK transport are operational failures for the shared host circuit. Direct Spotify HTTP 400/404 and SoundCloud HTTP 404 responses are semantic invalid-track rejections, retaining their classification through SDK IPC. Rate limits, authentication errors and server failures remain operational failures. Flat YouTube fallback entries supply validated single-video identities without per-video expansion. Full extraction belongs to the downloader. Spotify/iTunes audio candidates must also match catalog duration within five seconds or two percent, whichever is greater; duration is checked again after full extraction.
 
 ## input and network
 

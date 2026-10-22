@@ -160,9 +160,17 @@ class SpotifyProvider:
         return tracks
 
     def lookup(self, direct: DirectTrackUrl) -> Track:
+        from spotipy.exceptions import SpotifyException
+
         if direct.provider is not self.name:
             raise ValueError("provider mismatch")
-        parsed = _SpotifyTrack.model_validate(self._client.track(direct.track_id))
+        try:
+            metadata = self._client.track(direct.track_id)
+        except SpotifyException as error:
+            if error.http_status in {400, 404}:
+                raise ValueError("spotify track identifier is invalid or missing") from error
+            raise
+        parsed = _SpotifyTrack.model_validate(metadata)
         if (
             parsed.id != direct.track_id
             or not parsed.artists

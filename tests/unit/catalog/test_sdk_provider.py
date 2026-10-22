@@ -8,7 +8,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from music_bot.catalog.direct import DirectMetadataBusy, DirectResolver
+from music_bot.catalog.direct import DirectMetadataBusy, DirectMetadataInvalid, DirectResolver
 from music_bot.catalog.gate import ProviderGate, ProviderUnavailable
 from music_bot.catalog.sdk.protocol import SDKLookup, SDKSearch
 from music_bot.catalog.sdk.provider import SDKBusy, SDKProvider, SDKUnavailable
@@ -554,5 +554,59 @@ async def test_direct_lookup_crash_counts_as_provider_failure(
             )
         assert gate._failures["spotify"] == 2
         assert sdk_children[0][0].returncode is not None
+    finally:
+        await resolver.aclose()
+
+
+@pytest.mark.parametrize("status", [400, 404, 429, 500])
+async def test_spotify_lookup_preserves_rejection_classification_through_ipc(
+    monkeypatch: pytest.MonkeyPatch,
+    sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+    status: int,
+) -> None:
+    code = """
+import music_bot.catalog.sdk.worker as worker
+from spotipy.exceptions import SpotifyException
+original = worker.SpotifyProvider
+def create(*args):
+    provider = original(*args)
+    def track(identity):
+        if identity != '11dFghVXANMlKmJXsNCbNl':
+            raise SpotifyException(HTTP_STATUS, -1, 'offline provider error')
+        return {'id': identity, 'name': 'song', 'artists': [{'name': 'artist'}],
+                'album': {'images': []}, 'duration_ms': 180000,
+                'external_urls': {'spotify': 'https://open.spotify.com/track/' + identity}}
+    provider._client.track = track
+    return provider
+worker.SpotifyProvider = create
+worker.run()
+"""
+    monkeypatch.setattr(
+        "music_bot.runtime.processes.python_child",
+        lambda _: [sys.executable, "-c", code.replace("HTTP_STATUS", str(status))],
+    )
+    gate = ProviderGate(host_parallelism={"spotify": 1})
+    sdk = SDKProvider(Provider.SPOTIFY, SecretStr("offline-id"), SecretStr("offline-secret"))
+    resolver = DirectResolver(sdk, None, gate=gate)
+    try:
+        for index in range(3):
+            with pytest.raises(
+                DirectMetadataInvalid if status in {400, 404} else DirectMetadataBusy
+            ):
+                await resolver.resolve(
+                    parse_direct_track_url(f"https://open.spotify.com/track/{index:022d}")
+                )
+        assert gate._failures["spotify"] == (0 if status in {400, 404} else 3)
+        assert len(sdk_children[0]) == 1 and sdk._sequence == 3
+        if status in {400, 404}:
+            assert gate._open_until["spotify"] == 0
+            track = await resolver.resolve(
+                parse_direct_track_url("https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl")
+            )
+            assert track.direct and track.provider_id == "11dFghVXANMlKmJXsNCbNl"
+            assert sdk._sequence == 4 and len(sdk_children[0]) == 1
+        else:
+            with pytest.raises(ProviderUnavailable, match="circuit"):
+                await gate.acquire(Provider.SPOTIFY, timeout=0.05)
     finally:
         await resolver.aclose()

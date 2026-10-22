@@ -73,7 +73,7 @@ The database admission slot is released before sending the Telegram acknowledgem
 
 Each synchronous SDK has one persistent child and executes one operation at a time. Local startup has a ten-second budget; search has four seconds and SDK direct lookup eight seconds. Timeout/cancellation reaps the child before capacity is reused. Bandcamp, YouTube fallback and direct extractors share one metadata slot. An occupied metadata slot rejects new extraction immediately as busy without changing circuit state. Raw SDK response allocations remain subject to the bot cgroup.
 
-Provider HTTP errors, child transport failures and extractor failures count toward circuit opening. A valid empty response and a confirmed invalid track remain separate outcomes. YouTube fallback reads flat search entries without expanding each video; the downloader performs full extraction before fetching audio.
+Provider HTTP errors, child transport failures and extractor failures count toward circuit opening. Direct Spotify lookups treat HTTP 400/404 as an invalid or missing track; SoundCloud lookups treat HTTP 404 the same way. These rejections do not open the circuit. A valid empty response and a confirmed invalid track remain separate outcomes. YouTube fallback reads flat search entries without expanding each video; the downloader performs full extraction before fetching audio.
 
 ### Input and uploads
 

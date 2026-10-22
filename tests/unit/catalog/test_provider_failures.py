@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from curl_cffi.requests.exceptions import HTTPError
 from soundcloud.requests import Request
+from spotipy.exceptions import SpotifyException, SpotifyOauthError
 
 from music_bot.catalog.direct import DirectMetadataBusy, DirectMetadataInvalid, DirectResolver
 from music_bot.catalog.gate import ProviderGate
@@ -55,6 +56,52 @@ def test_youtube_search_rejects_injected_video_identity() -> None:
         ]
     )
     assert provider.search("artist song", 1) == []
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 500, 503])
+def test_spotify_lookup_distinguishes_missing_track_from_service_failure(status: int) -> None:
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            requests.append(self.path)
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        provider = SpotifyProvider("offline-id", "offline-secret")
+        provider._client.prefix = f"http://127.0.0.1:{server.server_port}/v1/"
+        provider._client._auth = "offline-token"
+        provider._client._session.trust_env = False
+        try:
+            with pytest.raises(ValueError if status in {400, 404} else SpotifyException):
+                provider.lookup(
+                    parse_direct_track_url("https://open.spotify.com/track/0000000000000000000000")
+                )
+        finally:
+            provider.close()
+            server.shutdown()
+            thread.join(timeout=3)
+        assert not thread.is_alive()
+    assert requests == ["/v1/tracks/0000000000000000000000"]
+
+
+def test_spotify_lookup_does_not_hide_token_failures_as_invalid_tracks() -> None:
+    def track(track_id: str) -> None:
+        raise SpotifyOauthError("offline token failure", error="invalid_client")
+
+    provider = SpotifyProvider.__new__(SpotifyProvider)
+    provider._client = SimpleNamespace(track=track)
+    with pytest.raises(SpotifyOauthError):
+        provider.lookup(
+            parse_direct_track_url("https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl")
+        )
 
 
 @pytest.mark.parametrize(
