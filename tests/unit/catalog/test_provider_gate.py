@@ -53,3 +53,24 @@ async def test_waiting_provider_slot_does_not_spawn_unbounded_calls() -> None:
         assert all(isinstance(result, ProviderUnavailable) for result in results)
     finally:
         gate.release(host)
+
+
+async def test_host_capacity_overrides_preserve_other_provider_limits() -> None:
+    gate = ProviderGate(host_parallelism={"youtube": 1, "spotify": 1, "soundcloud": 1})
+    for provider in (Provider.YOUTUBE_MUSIC, Provider.SPOTIFY, Provider.SOUNDCLOUD):
+        host = await gate.acquire(provider, timeout=0.1)
+        try:
+            with pytest.raises(ProviderUnavailable):
+                await gate.acquire(provider, timeout=0.01)
+        finally:
+            gate.release(host)
+    for provider in (Provider.ITUNES, Provider.BANDCAMP):
+        hosts = [await gate.acquire(provider, timeout=0.1) for _ in range(4)]
+        for host in hosts:
+            gate.release(host)
+
+
+@pytest.mark.parametrize("limits", [{"youtube": 0}, {"unknown": 1}])
+def test_invalid_host_capacity_is_rejected(limits: dict[str, int]) -> None:
+    with pytest.raises(ValueError, match="host limits"):
+        ProviderGate(host_parallelism=limits)

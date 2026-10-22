@@ -25,6 +25,10 @@ class SDKUnavailable(Exception):
     pass
 
 
+class SDKBusy(Exception):
+    pass
+
+
 class SDKProvider:
     def __init__(
         self,
@@ -69,6 +73,9 @@ class SDKProvider:
     async def _call(self, request: SDKRequest | None, timeout: float) -> list[Track]:
         if self._closing:
             raise SDKUnavailable("sdk provider is shutting down")
+        # the shared provider gate owns waiting; bypass calls must not queue behind ipc
+        if self._lock.locked():
+            raise SDKBusy("sdk provider is busy")
         task = asyncio.current_task()
         if task is None:
             raise RuntimeError("sdk request requires an asyncio task")

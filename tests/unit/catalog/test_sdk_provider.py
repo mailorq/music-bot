@@ -4,16 +4,19 @@ from collections.abc import AsyncIterator
 from time import monotonic
 from typing import Any
 
+import httpx
 import pytest
 from pydantic import SecretStr
 
 from music_bot.catalog.direct import DirectMetadataBusy, DirectResolver
-from music_bot.catalog.gate import ProviderGate
+from music_bot.catalog.gate import ProviderGate, ProviderUnavailable
 from music_bot.catalog.sdk.protocol import SDKLookup, SDKSearch
-from music_bot.catalog.sdk.provider import SDKProvider, SDKUnavailable
+from music_bot.catalog.sdk.provider import SDKBusy, SDKProvider, SDKUnavailable
 from music_bot.catalog.search import SearchBusyError, SearchService
 from music_bot.catalog.url_parser import parse_direct_track_url
+from music_bot.catalog.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
 from music_bot.models import Provider, SearchQuery
+from music_bot.runtime.metrics import DIRECT_PROVIDER_REQUESTS, PROVIDER_REQUESTS
 
 _CHILD = """
 import os, sys, time
@@ -105,7 +108,8 @@ async def test_persistent_child_reuses_client_and_serializes_calls(
 ) -> None:
     processes, _ = sdk_children
     async with SDKProvider(provider, SecretStr("test-id"), SecretStr("test-secret")) as sdk:
-        tracks = await asyncio.gather(*(sdk.asearch("track title", 1) for _ in range(3)))
+        service = SearchService([sdk], gate=ProviderGate(parallelism=1))
+        tracks = await asyncio.gather(*(service.search("track title", 1) for _ in range(3)))
         assert [batch[0].artist for batch in tracks] == ["1", "2", "3"]
         assert len({batch[0].title for batch in tracks}) == 1
         assert len(processes) == 1 and sdk._process is processes[0]
@@ -220,15 +224,24 @@ async def test_lookup_shutdown_stops_hung_sdk_and_rejects_new_calls(
         await resolver.resolve(parse_direct_track_url("https://soundcloud.com/artist/sample"))
 
 
-async def test_waiter_timeout_does_not_kill_active_request(
+async def test_bypass_admission_does_not_kill_active_request(
+    monkeypatch: pytest.MonkeyPatch,
     sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
 ) -> None:
     processes, _ = sdk_children
     async with SDKProvider(Provider.YOUTUBE_MUSIC) as sdk:
         assert await sdk.asearch("track title", 1)
+        entered = asyncio.Event()
+        original_read = sdk._read
+
+        async def read() -> bytes:
+            entered.set()
+            return await original_read()
+
+        monkeypatch.setattr(sdk, "_read", read)
         active = asyncio.create_task(sdk.asearch("hang", 1))
-        await asyncio.sleep(0.05)
-        with pytest.raises(TimeoutError):
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        with pytest.raises(SDKBusy):
             await sdk._call(SDKSearch(query=SearchQuery(text="track title"), limit=1), 0.05)
         assert processes[0].returncode is None
         assert not active.done()
@@ -244,9 +257,17 @@ async def test_repeated_sdk_cancellation_waits_for_reap(
     processes, _ = sdk_children
     async with SDKProvider(Provider.YOUTUBE_MUSIC) as sdk:
         assert await sdk.asearch("track title", 1)
+        gate = ProviderGate(parallelism=1)
+        service = SearchService([sdk], gate=gate)
         cleanup_entered, allow_cleanup = asyncio.Event(), asyncio.Event()
         process = processes[0]
         original = process.communicate
+        read_entered = asyncio.Event()
+        original_read = sdk._read
+
+        async def read() -> bytes:
+            read_entered.set()
+            return await original_read()
 
         async def cleanup(input: bytes | None = None) -> tuple[bytes, bytes]:
             cleanup_entered.set()
@@ -254,19 +275,203 @@ async def test_repeated_sdk_cancellation_waits_for_reap(
             return await original(input)
 
         monkeypatch.setattr(process, "communicate", cleanup)
-        task = asyncio.create_task(sdk.asearch("hang", 1))
-        await asyncio.sleep(0.05)
+        monkeypatch.setattr(sdk, "_read", read)
+        task = asyncio.create_task(service.search("hang", 1))
+        await asyncio.wait_for(read_entered.wait(), timeout=2)
         try:
             task.cancel()
             await asyncio.wait_for(cleanup_entered.wait(), timeout=2)
             task.cancel()
             await asyncio.sleep(0)
             assert not task.done() and sdk._lock.locked()
+            with pytest.raises(ProviderUnavailable):
+                await gate.acquire(Provider.YOUTUBE, timeout=0.01)
+            assert service._running
         finally:
             allow_cleanup.set()
             with pytest.raises(asyncio.CancelledError):
                 await task
         assert process.returncode is not None and not sdk._lock.locked()
+        assert not service._running and gate._failures["youtube"] == 0
+        host = await gate.acquire(Provider.YOUTUBE, timeout=0.05)
+        gate.release(host)
+        await service.aclose()
+
+
+@pytest.mark.parametrize("parallelism", [1, 4])
+async def test_lookup_contention_does_not_open_circuit(
+    monkeypatch: pytest.MonkeyPatch,
+    sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+    parallelism: int,
+) -> None:
+    processes, _ = sdk_children
+    gate = ProviderGate(parallelism=parallelism)
+    gate.failed(Provider.SPOTIFY)
+    sdk = SDKProvider(Provider.SPOTIFY, SecretStr("id"), SecretStr("secret"))
+    service = SearchService([sdk], gate=gate, timeout_seconds=0.05)
+    resolver = DirectResolver(sdk, None, gate=gate)
+    entered, finish = asyncio.Event(), asyncio.Event()
+    busy = PROVIDER_REQUESTS.labels("spotify", "busy")._value.get()
+    try:
+        await sdk.warmup()
+        original_read = sdk._read
+
+        async def read() -> bytes:
+            response = await original_read()
+            entered.set()
+            await finish.wait()
+            return response
+
+        monkeypatch.setattr(sdk, "_read", read)
+        owner = asyncio.create_task(
+            resolver.resolve(
+                parse_direct_track_url("https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl")
+            )
+        )
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        results = await asyncio.gather(
+            *(service.search("track title", 1) for _ in range(3)), return_exceptions=True
+        )
+        assert all(isinstance(result, SearchBusyError) for result in results)
+        assert gate._failures["spotify"] == 1 and gate._open_until["spotify"] == 0
+        assert sdk._sequence == 1 and processes[0].returncode is None and not owner.done()
+        assert PROVIDER_REQUESTS.labels("spotify", "busy")._value.get() == busy + 3
+        finish.set()
+        assert (await asyncio.wait_for(owner, timeout=2)).direct
+        monkeypatch.setattr(sdk, "_read", original_read)
+        assert await service.search("track title", 1)
+        assert len(processes) == 1
+    finally:
+        finish.set()
+        await resolver.aclose()
+        await service.aclose()
+
+
+async def test_direct_bypass_contention_is_busy_without_ipc_or_circuit_failure() -> None:
+    sdk = SDKProvider(Provider.SPOTIFY, SecretStr("id"), SecretStr("secret"))
+    gate = ProviderGate()
+    gate.failed(Provider.SPOTIFY)
+    resolver = DirectResolver(sdk, None, gate=gate)
+    busy = DIRECT_PROVIDER_REQUESTS.labels("spotify", "busy")._value.get()
+    try:
+        async with sdk._lock:
+            for _ in range(3):
+                with pytest.raises(DirectMetadataBusy):
+                    await resolver.resolve(
+                        parse_direct_track_url(
+                            "https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl"
+                        )
+                    )
+            assert sdk._sequence == 0 and sdk._process is None
+            assert gate._failures["spotify"] == 1 and gate._open_until["spotify"] == 0
+        assert DIRECT_PROVIDER_REQUESTS.labels("spotify", "busy")._value.get() == busy + 3
+    finally:
+        await resolver.aclose()
+
+
+async def test_real_sdk_failures_still_open_circuit(
+    sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+) -> None:
+    gate = ProviderGate(parallelism=1)
+    sdk = SDKProvider(Provider.YOUTUBE_MUSIC)
+    service = SearchService([sdk], gate=gate)
+    try:
+        for _ in range(3):
+            with pytest.raises(SearchBusyError):
+                await service.search("unavailable", 1)
+        assert gate._failures["youtube"] == 3
+        with pytest.raises(ProviderUnavailable, match="circuit"):
+            await gate.acquire(Provider.YOUTUBE, timeout=0.05)
+        assert len(sdk_children[0]) == 1
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize("provider", [Provider.SPOTIFY, Provider.SOUNDCLOUD])
+async def test_short_link_releases_shared_sdk_host_before_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+    sdk_children: tuple[list[asyncio.subprocess.Process], asyncio.Event],
+    provider: Any,
+) -> None:
+    gate = ProviderGate(host_parallelism={"spotify": 1, "soundcloud": 1})
+    calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if provider is Provider.SPOTIFY:
+            return httpx.Response(
+                200,
+                json={
+                    "provider_name": "Spotify",
+                    "html": '<iframe src="https://open.spotify.com/embed/track/'
+                    '11dFghVXANMlKmJXsNCbNl"></iframe>',
+                },
+            )
+        return httpx.Response(302, headers={"Location": "https://soundcloud.com/artist/sample"})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        "music_bot.catalog.url_resolver.httpx.AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    sdk = SDKProvider(provider, SecretStr("id"), SecretStr("secret"))
+    resolver = DirectResolver(
+        sdk if provider is Provider.SPOTIFY else None,
+        sdk if provider is Provider.SOUNDCLOUD else None,
+        gate=gate,
+    )
+    short = (
+        SpotifyShortResolver(gate=gate)
+        if provider is Provider.SPOTIFY
+        else SoundcloudShortResolver(gate=gate)
+    )
+    url = (
+        "https://spotify.link/AbC123"
+        if provider is Provider.SPOTIFY
+        else "https://on.soundcloud.com/AbC123"
+    )
+    try:
+        host = await gate.acquire(provider, timeout=0.1)
+        try:
+            with pytest.raises(DirectMetadataBusy):
+                await short.resolve(url)
+            assert calls == 0 and gate._failures[host] == 0
+        finally:
+            gate.release(host)
+        direct = await short.resolve(url)
+        assert (await asyncio.wait_for(resolver.resolve(direct), timeout=3)).direct
+        assert calls == 1 and gate._slots[host]._value == 1
+    finally:
+        await resolver.aclose()
+
+
+async def test_cancelled_gate_waiter_does_not_change_circuit_or_owned_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gate = ProviderGate(parallelism=1)
+    sdk = SDKProvider(Provider.SPOTIFY)
+    service = SearchService([sdk], gate=gate)
+    host = await gate.acquire(Provider.SPOTIFY, timeout=0.1)
+    entered = asyncio.Event()
+    original = gate.acquire
+
+    async def acquire(provider: Provider, timeout: float) -> str:
+        entered.set()
+        return await original(provider, timeout)
+
+    monkeypatch.setattr(gate, "acquire", acquire)
+    request = asyncio.create_task(service.search("track title", 1))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert gate._failures[host] == 0 and gate._slots[host].locked()
+        assert sdk._process is None and sdk._sequence == 0
+    finally:
+        gate.release(host)
+        await service.aclose()
 
 
 def test_lookup_boundary_rejects_internal_urls() -> None:

@@ -76,7 +76,9 @@ class MusicBot:
         self.sessions, self.engine = create_async_sessions(settings.database_url)
         self.admission = DownloadAdmission(self.sessions, self.limiter)
         self._handlers_registered = False
-        self.provider_gate = ProviderGate()
+        self.provider_gate = ProviderGate(
+            host_parallelism={"youtube": 1, "spotify": 1, "soundcloud": 1}
+        )
         self._extractor_slots = asyncio.Semaphore(METADATA_PROCESS_PARALLELISM)
 
         providers: list[SearchBackend] = [

@@ -25,10 +25,18 @@ class ProviderGate:
         parallelism: int = 4,
         failure_threshold: int = 3,
         cooldown_seconds: float = 30,
+        host_parallelism: Mapping[str, int] | None = None,
     ) -> None:
         if parallelism < 1 or failure_threshold < 1 or cooldown_seconds <= 0:
             raise ValueError("invalid provider gate settings")
-        self._slots = {host: asyncio.Semaphore(parallelism) for host in set(_HOSTS.values())}
+        limits = dict.fromkeys(_HOSTS.values(), parallelism)
+        if host_parallelism is not None:
+            if set(host_parallelism) - limits.keys() or any(
+                limit < 1 for limit in host_parallelism.values()
+            ):
+                raise ValueError("invalid provider host limits")
+            limits.update(host_parallelism)
+        self._slots = {host: asyncio.Semaphore(limit) for host, limit in limits.items()}
         self._failures = dict.fromkeys(self._slots, 0)
         self._open_until = dict.fromkeys(self._slots, 0.0)
         self._failure_threshold = failure_threshold

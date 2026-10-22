@@ -12,8 +12,9 @@ import orjson
 from pydantic import BaseModel, ConfigDict, Field
 
 from music_bot.catalog.gate import ProviderGate, ProviderUnavailable
-from music_bot.catalog.sdk.provider import SDKProvider, SDKUnavailable
+from music_bot.catalog.sdk.provider import SDKBusy, SDKProvider, SDKUnavailable
 from music_bot.models import DirectTrackUrl, Provider, Track
+from music_bot.runtime.metrics import DIRECT_PROVIDER_REQUESTS
 from music_bot.runtime.processes import METADATA_PROCESS_PARALLELISM, run_python
 
 logger = logging.getLogger(__name__)
@@ -74,11 +75,13 @@ class DirectResolver:
         try:
             await asyncio.wait_for(self._slots.acquire(), timeout=0.05)
         except TimeoutError as error:
+            DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "busy").inc()
             raise DirectMetadataBusy from error
         try:
             host = await self._gate.acquire(direct.provider, timeout=0.05)
         except ProviderUnavailable as error:
             self._slots.release()
+            DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "busy").inc()
             raise DirectMetadataBusy("provider is busy") from error
         except BaseException:
             self._slots.release()
@@ -92,9 +95,16 @@ class DirectResolver:
                 raise DirectMetadataBusy("provider quota is exhausted")
             if self._closing:
                 raise DirectMetadataBusy("direct metadata is shutting down")
-        except BaseException:
+        except BaseException as error:
             self._gate.release(host)
             self._slots.release()
+            if not isinstance(error, asyncio.CancelledError):
+                outcome = (
+                    "busy"
+                    if isinstance(error, (DirectMetadataBusy, TimeoutError))
+                    else "admission_error"
+                )
+                DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, outcome).inc()
             raise
 
         task = asyncio.create_task(self._resolve(direct))
@@ -111,15 +121,22 @@ class DirectResolver:
         try:
             track = await asyncio.wait_for(task, timeout=9)
             self._gate.succeeded(direct.provider)
+            DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "ok").inc()
             return track
+        except SDKBusy as error:
+            DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "busy").inc()
+            raise DirectMetadataBusy("provider is busy") from error
         except TimeoutError as error:
             self._gate.failed(direct.provider)
+            DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "timeout").inc()
             raise DirectMetadataBusy from error
         except DirectMetadataInvalid:
             self._gate.succeeded(direct.provider)
+            DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "invalid").inc()
             raise
         except Exception:
             self._gate.failed(direct.provider)
+            DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "error").inc()
             raise
 
     async def _resolve(self, direct: DirectTrackUrl) -> Track:

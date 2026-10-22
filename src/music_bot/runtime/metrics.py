@@ -25,6 +25,9 @@ CALLBACK_REQUESTS = Counter(
 )
 DOWNLOAD_ENQUEUE = Counter("music_download_enqueue_total", "download enqueue attempts", ["outcome"])
 DIRECT_REQUESTS = Counter("music_direct_requests_total", "direct url requests", ["outcome"])
+DIRECT_PROVIDER_REQUESTS = Counter(
+    "music_direct_provider_requests_total", "direct metadata attempts", ["provider", "outcome"]
+)
 LOG_DROPPED = Counter(
     "music_log_records_dropped_total", "records discarded before output", ["reason"]
 )

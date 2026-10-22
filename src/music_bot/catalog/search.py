@@ -8,6 +8,7 @@ from rapidfuzz import fuzz
 
 from music_bot.catalog.gate import ProviderGate, ProviderUnavailable
 from music_bot.catalog.providers import SearchBackend
+from music_bot.catalog.sdk.provider import SDKBusy
 from music_bot.models import Provider, Track
 from music_bot.runtime.metrics import PROVIDER_LATENCY, PROVIDER_REQUESTS
 
@@ -131,6 +132,8 @@ class SearchService:
             self._gate.succeeded(provider.name)
             PROVIDER_REQUESTS.labels(provider.name.value, "ok").inc()
             return tracks, True
+        except SDKBusy:
+            PROVIDER_REQUESTS.labels(provider.name.value, "busy").inc()
         except TimeoutError:
             self._gate.failed(provider.name)
             PROVIDER_REQUESTS.labels(provider.name.value, "timeout").inc()
