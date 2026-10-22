@@ -203,6 +203,8 @@ uv run pytest -q -m "not integration"
 
 Integration requires PostgreSQL, Redis and RabbitMQ. Set `TEST_DATABASE_URL`, `TEST_DATABASE_SYNC_URL`, `TEST_DATABASE_RUNTIME_URL`, `TEST_REDIS_URL`, `TEST_RABBITMQ_URL` and matching worker URLs. Apply `alembic upgrade head`, then run `uv run pytest -q -m integration`. CI builds the packaged image, tests actual imports through the native guard, MP3 codecs, SDK lifecycle/resource bounds and prefork task consumption.
 
+Offline SDK smoke checks run `loadtest/scenarios/sdk_runtime.py` and `loadtest/scenarios/sdk_contention.py` sequentially in one container without network access. They cover SDK reuse, shared admission, partial IPC cancellation, shutdown, child reaping and descriptor recovery.
+
 Live checks are opt-in: `uv run python loadtest/live_sources.py --output tmp/live-sources.json`. The script checks URL forms and direct metadata. `--catalog-search` exercises each configured catalog and the YouTube fallback adapter. Spotify and SoundCloud credentials come from the normal environment or `.env`; missing credentials are skipped and do not certify an integration.
 
 `--download-providers bandcamp youtube_music itunes` prepares public samples through the production downloader and verifies MP3 codec, duration, title/artist tags and temporary-directory cleanup. The report records whether artwork is embedded. ffmpeg and ffprobe are required; the production image includes both. `--download-bandcamp` selects only the Bandcamp sample. These checks make real external requests and do not send files to a real Telegram user.

@@ -75,7 +75,8 @@ jobs:
           --security-opt no-new-privileges --memory 512m --cpus 1 --pids-limit 128
           --tmpfs /tmp:size=64m,mode=1777
           --mount "type=bind,source=$PWD/loadtest,target=/loadtest,readonly"
-          --entrypoint python music-bot:ci /loadtest/scenarios/sdk_runtime.py
+          --entrypoint sh music-bot:ci -ec
+          'python /loadtest/scenarios/sdk_runtime.py && python /loadtest/scenarios/sdk_contention.py'
       - run: docker run --rm --entrypoint python -e BOT_TOKEN=123456:testtoken music-bot:ci -c "import music_bot.bot.main; import music_bot.jobs.worker"
       - name: guarded python import smoke
         run: >-
