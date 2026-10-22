@@ -78,6 +78,11 @@ jobs:
           --entrypoint sh music-bot:ci -ec
           'python /loadtest/scenarios/sdk_runtime.py && python /loadtest/scenarios/sdk_contention.py'
       - run: docker run --rm --entrypoint python -e BOT_TOKEN=123456:testtoken music-bot:ci -c "import music_bot.bot.main; import music_bot.jobs.worker"
+      - name: runtime installation tools
+        run: >-
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
+          --entrypoint /usr/local/bin/python music-bot:ci
+          -c "import importlib.util, shutil; assert importlib.util.find_spec('pip') is None; assert importlib.util.find_spec('ensurepip') is None; assert all(shutil.which(name) is None for name in ('pip', 'pip3', 'pip3.14'))"
       - name: guarded python import smoke
         run: >-
           docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges

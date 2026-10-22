@@ -26,6 +26,9 @@ RUN apt-get update \
     && useradd --create-home --uid 10001 app \
     && mkdir -p /var/log/music-bot /loadtest \
     && chown app:app /var/log/music-bot
+RUN /usr/local/bin/python -m pip uninstall --yes pip \
+    && rm -rf /usr/local/lib/python3.14/ensurepip \
+    && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14
 COPY --from=media-guard /ffmpeg_guard /usr/local/bin/ffmpeg
 COPY --from=media-guard /ffmpeg_guard /usr/local/bin/ffprobe
 COPY --from=media-guard /ffmpeg_guard /usr/local/bin/python-guard

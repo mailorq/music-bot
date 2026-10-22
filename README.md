@@ -97,7 +97,7 @@ Source duration remains strictly 30-1200 seconds. The MP3 container duration may
 
 ### Configuration and perimeter
 
-Application containers run as UID 10001 with read-only rootfs, dropped capabilities, no-new-privileges, an init process and PID/CPU/memory bounds. A native Linux supervisor owns Python, Deno, ffmpeg and ffprobe process groups. Parent-death signals stop owned work when its caller dies; the supervisor reaps descendants before returning. Startup and cleanup finish before metadata capacity is released, including cancellation during launch. These processes share the service privilege and network boundary.
+Application containers run as UID 10001 with read-only rootfs, dropped capabilities, no-new-privileges, an init process and PID/CPU/memory bounds. Dependencies are installed at build time; the runtime image excludes pip and ensurepip. A native Linux supervisor owns Python, Deno, ffmpeg and ffprobe process groups. Parent-death signals stop owned work when its caller dies; the supervisor reaps descendants before returning. Startup and cleanup finish before metadata capacity is released, including cancellation during launch. These processes share the service privilege and network boundary.
 
 PostgreSQL bootstrap/migration uses `music`; bot and Celery use the separate non-superuser `music_runtime` login with job-table DML grants and a different password. Existing volumes require explicit role provisioning. Stores have no production host ports. Webhook and Grafana bindings use loopback. Redis has no persistence: rate storage uses 128 MiB/noeviction, cache uses 256 MiB/allkeys-lru.
 
