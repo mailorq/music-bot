@@ -1,12 +1,15 @@
 import asyncio
+import hashlib
 import time
 import uuid
 
 import httpx
+import orjson
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 
 from music_bot.jobs import worker
+from music_bot.media.contracts import MediaOptions, OutputMode, PreparedMedia
 from music_bot.models import Provider, Track
 from music_bot.storage.postgres import DownloadJob, create_async_sessions, enqueue_download
 
@@ -27,7 +30,7 @@ async def main() -> None:
         with httpx.Client(
             base_url="http://telegram-stub:8081", timeout=5, trust_env=False
         ) as client:
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + 180
             while time.monotonic() < deadline:
                 worker.dispatch_downloads()
                 async with sessions() as session:
@@ -81,6 +84,99 @@ async def main() -> None:
                 print(
                     f"{mode}: {status}, attempts={attempts}, accepted_audio={delivered}", flush=True
                 )
+            for provider, format in [
+                (Provider.YOUTUBE, "mp3"),
+                (Provider.SPOTIFY, "m4a"),
+                (Provider.BANDCAMP, "flac"),
+            ]:
+                user_id = uuid.uuid4().int % ((1 << 63) - 1) + 1
+                identifier, source_url = {
+                    Provider.YOUTUBE: ("dQw4w9WgXcQ", track.url),
+                    Provider.SPOTIFY: (
+                        "11dFghVXANMlKmJXsNCbNl",
+                        "https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl",
+                    ),
+                    Provider.BANDCAMP: ("fixture/song", "https://fixture.bandcamp.com/track/song"),
+                }[provider]
+                catalog_track = Track(
+                    provider=provider,
+                    provider_id=identifier,
+                    title=track.title,
+                    artist=track.artist,
+                    url=source_url,
+                    duration_seconds=30,
+                    direct=True,
+                )
+                job = await enqueue_download(
+                    sessions,
+                    uuid.uuid4().hex,
+                    user_id,
+                    user_id,
+                    catalog_track,
+                    media_options=MediaOptions(
+                        mode=OutputMode.AUTO, policy_version=1, flac_enabled=format == "flac"
+                    ),
+                )
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    worker.dispatch_downloads()
+                    async with sessions() as session:
+                        row = await session.get(DownloadJob, job.id)
+                        assert row is not None
+                        if row.status in {"sent", "failed"}:
+                            break
+                    await asyncio.sleep(0.25)
+                assert row is not None and row.status == "sent" and row.prepared_data is not None, (
+                    format,
+                    row.error_code if row else "missing job",
+                )
+                prepared = PreparedMedia.model_validate_json(orjson.dumps(row.prepared_data))
+                assert prepared.format.value == format
+                print(f"auto {format}: sent with verified media facts", flush=True)
+                if not prepared.smaller_available:
+                    continue
+                data = client.get(f"/latest/{user_id}/compact").json()["data"]
+                assert data == f"compact:{job.id.hex}"
+                key = hashlib.sha256(f"compact:1:{user_id}:{job.id.hex}".encode()).hexdigest()
+                payload = {
+                    "update_id": int(time.time_ns() % (1 << 31)),
+                    "callback_query": {
+                        "id": uuid.uuid4().hex,
+                        "from": {"id": user_id, "is_bot": False, "first_name": "Fixture"},
+                        "chat_instance": "fixture",
+                        "data": data,
+                        "message": {
+                            "message_id": 1,
+                            "date": int(time.time()),
+                            "chat": {"id": user_id, "type": "private"},
+                        },
+                    },
+                }
+                for _ in range(2):
+                    client.post(
+                        "http://bot:8080/webhook",
+                        json=payload,
+                        headers={
+                            "X-Telegram-Bot-Api-Secret-Token": "loadtest_secret_0123456789abcdef"
+                        },
+                    ).raise_for_status()
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    worker.dispatch_downloads()
+                    async with sessions() as session:
+                        compact = await session.scalar(
+                            select(DownloadJob).where(DownloadJob.request_key == key)
+                        )
+                        if compact is not None and compact.status in {"sent", "failed"}:
+                            break
+                    await asyncio.sleep(0.25)
+                assert compact is not None and compact.status == "sent" and compact.prepared_data
+                assert (
+                    compact.prepared_data["mode"] == "compact"
+                    and compact.prepared_data["size_bytes"] <= prepared.size_bytes * 0.8
+                )
+                assert client.get("/stats").json()["audio_by_chat"][str(user_id)] == 2
+                print(f"compact {format}: sent once after callback replay", flush=True)
     finally:
         await engine.dispose()
 

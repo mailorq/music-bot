@@ -232,7 +232,7 @@ jobs:
           test "$direct" -ge 6
           sources=$(docker compose --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(distinct track_data->>'provider') from download_jobs where track_data->>'direct' = 'true'")
           test "$sources" -eq 6
-          duplicates=$(docker compose --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) from (select user_id, track_data->>'provider' as provider, track_data->>'provider_id' as track_id from download_jobs where status in ('pending','processing') group by user_id, provider, track_id having count(*) > 1) as repeated")
+          duplicates=$(docker compose --profile loadtest exec -T postgres psql -U music -d music -Atc "select count(*) from (select user_id, track_data->>'provider' as provider, track_data->>'provider_id' as track_id, media_options from download_jobs where status in ('pending','processing') group by user_id, provider, track_id, media_options having count(*) > 1) as repeated")
           test "$duplicates" -eq 0
       - name: verify direct outbox dispatch to rabbitmq
         run: |
