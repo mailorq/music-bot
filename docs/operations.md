@@ -67,6 +67,10 @@ Delete only the named disposable restore database created for the drill. Restori
 
 Take a verified backup and stop job processing before schema maintenance. Apply `alembic upgrade head` using the bootstrap/migration credential. Runtime roles cannot change schema. Prefer a forward correction when active data depends on a new field.
 
+The media-profile migration requires updated download workers before automatic-mode ingress. Stop admission, drain or replace old workers, apply the migration and start compatible consumers before enabling ingress. Existing empty media options remain legacy MP3 192.
+
+Before downgrading media-profile storage, drain or explicitly terminalize all active automatic/compact jobs under row locks. Preserve uncertain delivery markers. Dropping profile/prepared fields while those jobs remain pending would reinterpret them as legacy requests. Stopping workers alone does not make this downgrade safe.
+
 Reversing the delivery-marker migration drops recovery information. Before downgrade, drain unmarked active work and terminalize uncertain marked processing under row locks. Use the compatible application image after downgrade. Test upgrade/downgrade on an isolated restored database with no active jobs. Downgrading to Alembic base drops the job table and is not a production rollback procedure.
 
 ## isolated verification

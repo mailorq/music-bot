@@ -2,6 +2,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple, Protocol, cast
 
+from pydantic import ValidationError
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -29,6 +30,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from sqlalchemy.pool import ConnectionPoolEntry
 
 from music_bot.config import DOWNLOAD_TASK_TIME_LIMIT_SECONDS
+from music_bot.media.contracts import LEGACY_OPTIONS, MediaOptions, OutputMode, PreparedMedia
 from music_bot.models import Track
 from music_bot.storage.sync_database import create_sync_sessions as create_sync_sessions
 
@@ -71,6 +73,10 @@ class DownloadJob(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     track_data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    media_options: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    prepared_data: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     file_id: Mapped[str | None] = mapped_column(String(256))
@@ -118,6 +124,7 @@ async def enqueue_download(
     chat_id: int,
     track: Track,
     dedupe_active_track: bool = False,
+    media_options: MediaOptions = LEGACY_OPTIONS,
 ) -> EnqueuedDownload:
     job_id = uuid.uuid4()
     now = datetime.now(UTC)
@@ -129,6 +136,7 @@ async def enqueue_download(
             user_id=user_id,
             chat_id=chat_id,
             track_data=track.model_dump(mode="json"),
+            media_options=media_options.model_dump(mode="json", exclude_defaults=True),
             status="pending",
             attempts=0,
             next_dispatch_at=now,
@@ -160,6 +168,8 @@ async def enqueue_download(
                         DownloadJob.user_id == user_id,
                         DownloadJob.track_data["provider"].as_string() == track.provider.value,
                         DownloadJob.track_data["provider_id"].as_string() == track.provider_id,
+                        DownloadJob.media_options
+                        == media_options.model_dump(mode="json", exclude_defaults=True),
                     )
                 )
                 if duplicate is not None:
@@ -211,7 +221,9 @@ def claim_download(session: Session, job_id: uuid.UUID) -> DownloadJob | None:
     return job
 
 
-def mark_delivery_started(session: Session, job_id: uuid.UUID, attempt: int) -> None:
+def mark_delivery_started(
+    session: Session, job_id: uuid.UUID, attempt: int, prepared: PreparedMedia | None = None
+) -> None:
     now = datetime.now(UTC)
     with session.begin():
         job = session.get(DownloadJob, job_id, with_for_update=True)
@@ -225,7 +237,45 @@ def mark_delivery_started(session: Session, job_id: uuid.UUID, attempt: int) -> 
         ):
             raise RuntimeError("download claim expired")
         job.delivery_started_at = now
+        if prepared is not None:
+            job.prepared_data = prepared.model_dump(mode="json")
         job.updated_at = now
+
+
+async def compact_download_source(
+    sessions: async_sessionmaker[AsyncSession], parent_id: uuid.UUID, user_id: int, chat_id: int
+) -> tuple[Track, MediaOptions] | None:
+    import orjson
+
+    async with sessions() as session:
+        parent = await session.scalar(
+            select(DownloadJob).where(
+                DownloadJob.id == parent_id,
+                DownloadJob.user_id == user_id,
+                DownloadJob.chat_id == chat_id,
+                DownloadJob.status == "sent",
+                DownloadJob.updated_at >= datetime.now(UTC) - _TERMINAL_RETENTION,
+            )
+        )
+        if parent is None or parent.prepared_data is None:
+            return None
+        try:
+            options = MediaOptions.model_validate_json(orjson.dumps(parent.media_options))
+            prepared = PreparedMedia.model_validate_json(orjson.dumps(parent.prepared_data))
+            if (
+                options.mode is not OutputMode.AUTO
+                or prepared.mode is not OutputMode.AUTO
+                or not prepared.smaller_available
+            ):
+                return None
+            track = Track.model_validate_json(orjson.dumps(parent.track_data))
+            return track, MediaOptions(
+                mode=OutputMode.COMPACT,
+                policy_version=1,
+                compact_reference_bytes=prepared.size_bytes,
+            )
+        except ValidationError:
+            return None
 
 
 def finish_download(session: Session, job_id: uuid.UUID, attempt: int, file_id: str) -> None:

@@ -88,6 +88,7 @@ async def test_created_job_preserves_quota_and_passes_active_track_dedup(
         43,
         flow.request["track"],
         dedupe_active_track=True,
+        media_options=admission.LEGACY_OPTIONS,
     )
     flow.limiter.release_download.assert_not_awaited()
 
