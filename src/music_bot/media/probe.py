@@ -1,4 +1,5 @@
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -68,7 +69,7 @@ def probe_audio(path: Path, ffprobe: str = "ffprobe") -> AudioProbe:
             "-select_streams",
             "a:0",
             "-show_entries",
-            "stream=codec_name,profile,sample_rate,channels,sample_fmt,bits_per_sample,bits_per_raw_sample:format=format_name,duration",
+            "stream=codec_name,profile,sample_rate,channels,sample_fmt,bits_per_sample,bits_per_raw_sample,duration_ts,time_base:format=format_name,duration",
             "-of",
             "json",
             str(path),
@@ -87,26 +88,36 @@ def probe_audio(path: Path, ffprobe: str = "ffprobe") -> AudioProbe:
             or _integer(stream.get("bits_per_sample", 0))
             or None
         )
+        duration = float(container["duration"])
+        if stream.get("duration_ts") is not None and stream.get("time_base") is not None:
+            time_base = stream["time_base"]
+            if not isinstance(time_base, str) or len(time_base) > 32:
+                raise ValueError("invalid audio time base")
+            unit = Fraction(time_base)
+            if not 0 < unit <= 1:
+                raise ValueError("invalid audio time base")
+            duration = float(_integer(stream["duration_ts"]) * unit)
         return AudioProbe(
             codec=stream["codec_name"],
             profile=stream.get("profile"),
             container=container["format_name"],
-            duration=float(container["duration"]),
+            duration=duration,
             sample_rate=_integer(stream["sample_rate"]),
             channels=_integer(stream["channels"]),
             sample_fmt=stream["sample_fmt"],
             bit_depth=depth,
         )
-    except (ValueError, KeyError, TypeError, IndexError) as error:
+    except (ValueError, KeyError, TypeError, IndexError, ZeroDivisionError, OverflowError) as error:
         raise DownloadError("invalid audio probe response") from error
 
 
 def valid_duration(probe: AudioProbe, *, encoded: bool = False) -> bool:
-    margin = 2 * 1152 / probe.sample_rate if encoded and probe.codec == "mp3" else 0
+    frames = {"mp3": 1152, "aac": 1024}.get(probe.codec, 0)
+    margin = 2 * frames / probe.sample_rate if encoded else 0
     return 30 <= probe.duration <= 1200 + margin
 
 
-def verify_decode(path: Path, ffmpeg: str = "ffmpeg") -> None:
+def verify_decode(path: Path, ffmpeg: str = "ffmpeg") -> float:
     command = [
         ffmpeg,
         "-v",
@@ -128,13 +139,22 @@ def verify_decode(path: Path, ffmpeg: str = "ffmpeg") -> None:
         "-vn",
         "-threads",
         "1",
+        "-af",
+        "asetpts=N/SR/TB",
+        "-progress",
+        "pipe:1",
+        "-stats_period",
+        "600",
         "-f",
         "null",
         "-",
     ]
     try:
-        subprocess.run(
-            command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90
-        )
-    except (OSError, subprocess.SubprocessError) as error:
+        body = capture_native(command, timeout=90)
+        fields = dict(line.split("=", 1) for line in body.decode("ascii").splitlines())
+        duration = int(fields["out_time_us"]) / 1_000_000
+        if fields.get("progress") != "end" or not 0 < duration <= 86400:
+            raise ValueError("incomplete decoder progress")
+        return duration
+    except (UnicodeError, ValueError, KeyError) as error:
         raise DownloadError("audio integrity verification failed") from error

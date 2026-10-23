@@ -82,7 +82,7 @@ def test_legacy_and_current_options_roundtrip() -> None:
         {"sample_rate": 192000},
         {"duration_seconds": 1200.1},
         {"format": AudioFormat.FLAC, "codec": "flac", "bit_depth": 24.0},
-        {"format": AudioFormat.M4A, "codec": "aac", "duration_seconds": 1200.001},
+        {"format": AudioFormat.M4A, "codec": "aac", "duration_seconds": 1200.1},
         {"format": AudioFormat.M4A, "codec": "aac", "mode": OutputMode.COMPACT},
     ],
 )

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.14.*"
 
 [[package]]
@@ -991,6 +991,7 @@ dependencies = [
     { name = "celery" },
     { name = "concurrent-log-handler" },
     { name = "httpx" },
+    { name = "mutagen" },
     { name = "orjson" },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
@@ -1026,6 +1027,7 @@ requires-dist = [
     { name = "concurrent-log-handler", specifier = "==0.9.29" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "locust", marker = "extra == 'loadtest'", specifier = "==2.46.5" },
+    { name = "mutagen", specifier = "==1.48.1" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.17,<2" },
     { name = "orjson", specifier = ">=3.10,<4" },
     { name = "prometheus-client", specifier = ">=0.23,<1" },

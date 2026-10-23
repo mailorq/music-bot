@@ -48,6 +48,9 @@ class MediaOptions(BaseModel):
         return self
 
 
+LEGACY_OPTIONS = MediaOptions()
+
+
 class MediaRequest(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
 
@@ -85,6 +88,10 @@ class PreparedMedia(BaseModel):
             if self.sample_rate not in MP3_SAMPLE_RATES:
                 raise ValueError("unsupported mp3 sample rate")
             margin = 2 * 1152 / self.sample_rate
+        elif self.format is AudioFormat.M4A:
+            if self.sample_rate > 96000:
+                raise ValueError("unsupported aac sample rate")
+            margin = 2 * 1024 / self.sample_rate
         if self.duration_seconds > 1200 + margin:
             raise ValueError("output duration exceeds limit")
         if (
