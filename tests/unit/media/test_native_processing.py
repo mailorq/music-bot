@@ -97,6 +97,7 @@ def _hash(path: Path) -> bytes:
         ("libmp3lame", "mp3", AudioFormat.MP3, None),
         ("aac", "aac", AudioFormat.M4A, None),
         ("flac", "flac", AudioFormat.FLAC, 24),
+        ("flac", "flac", AudioFormat.FLAC, 32),
         ("pcm_s16le", "wav", AudioFormat.FLAC, 16),
         ("pcm_s24le", "wav", AudioFormat.FLAC, 24),
         ("alac", "m4a", AudioFormat.FLAC, 24),
@@ -111,7 +112,13 @@ def test_native_auto_preserves_samples_and_catalog_metadata(
     depth: int | None,
 ) -> None:
     source = tmp_path / f"source.{extension}"
-    extra = ("-sample_fmt", "s32") if codec in {"flac", "alac"} else ()
+    extra = (
+        ("-sample_fmt", "s32", "-bits_per_raw_sample", str(depth), "-strict", "-2")
+        if codec == "flac"
+        else ("-sample_fmt", "s32")
+        if codec == "alac"
+        else ()
+    )
     _source(source, codec, 30, *extra)
     image = tmp_path / "raw.png"
     _run(
@@ -299,3 +306,63 @@ def test_mp3_truncated_at_frame_boundary_keeps_header_but_is_rejected(tmp_path: 
             MediaOptions(mode=OutputMode.AUTO, policy_version=1),
             Pictures(),
         )
+
+
+def test_media_entrypoint_writes_verified_manifest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import io
+
+    from music_bot.media import download, job
+    from music_bot.media.contracts import MediaRequest, read_prepared
+
+    source = tmp_path / "source.mp3"
+    _source(source, "libmp3lame")
+    track = Track(
+        provider=Provider.YOUTUBE,
+        provider_id="abcdefghijk",
+        title="Song",
+        artist="Artist",
+        url="https://www.youtube.com/watch?v=abcdefghijk",
+        duration_seconds=30,
+        direct=True,
+    )
+
+    class Extractor:
+        def __init__(self, options: object) -> None:
+            pass
+
+        def __enter__(self) -> Extractor:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def extract_info(self, url: str, download: bool) -> dict[str, object]:
+            return {"webpage_url": url, "duration": 30}
+
+        def prepare_filename(self, info: object) -> str:
+            return str(source)
+
+    options = MediaOptions(mode=OutputMode.AUTO, policy_version=1)
+    payload = MediaRequest(track=track, options=options).model_dump_json().encode()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload)))
+    monkeypatch.setattr(sys, "argv", ["job", str(tmp_path)])
+    monkeypatch.setattr(download, "YoutubeDL", Extractor)
+    job.run()
+    prepared = read_prepared(tmp_path)
+    assert prepared.mode is OutputMode.AUTO and prepared.processing == "copy"
+    assert _hash(source) == _hash(tmp_path / prepared.filename)
+
+
+def test_compact_result_requires_measured_reduction(tmp_path: Path) -> None:
+    from music_bot.media.processing import NoSizeReduction
+
+    source = tmp_path / "source.mp3"
+    _source(source, "libmp3lame", 30, "-b:a", "320k")
+    options = MediaOptions(
+        mode=OutputMode.COMPACT, policy_version=1, compact_reference_bytes=500000
+    )
+    with pytest.raises(NoSizeReduction):
+        MediaProcessor().prepare(source, tmp_path, _track(), options, Pictures())
+    assert not (tmp_path / "track.mp3").exists()

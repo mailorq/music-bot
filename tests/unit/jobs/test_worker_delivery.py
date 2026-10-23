@@ -9,8 +9,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from music_bot.media.upload import open_upload
 from music_bot.models import Provider, Track
 from music_bot.storage.postgres import DownloadJob
+from tests.media_fixtures import prepared_fixture
 
 
 def test_worker_sends_mp3_and_reads_file_id(
@@ -54,7 +56,13 @@ def test_worker_sends_mp3_and_reads_file_id(
 
         def post(self, url: str, data: dict[str, str], files: dict[str, Any]) -> FakeResponse:
             assert url.endswith("/sendAudio")
-            assert data == {"chat_id": "42", "title": "Wonderwall", "performer": "Oasis"}
+            assert data == {
+                "chat_id": "42",
+                "title": "Wonderwall",
+                "performer": "Oasis",
+                "duration": "30",
+                "caption": "MP3 - Audio at 192 kbps",
+            }
             assert files["audio"][0] == "track.mp3"
             assert files["audio"][2] == "audio/mpeg"
             assert files["audio"][1].read() == b"mp3-data"
@@ -66,7 +74,8 @@ def test_worker_sends_mp3_and_reads_file_id(
 
     monkeypatch.setattr(worker.httpx, "Client", FakeClient)
 
-    assert worker._send_audio(42, track, audio_path) == "telegram-file-id"
+    with open_upload(tmp_path, prepared_fixture(audio_path)) as media:
+        assert worker._send_audio(42, track, media, uuid.uuid4()) == "telegram-file-id"
 
 
 def test_telegram_429_schedules_bounded_retry(
@@ -112,8 +121,11 @@ def test_telegram_429_schedules_bounded_retry(
             yield self.post(url, **kwargs)
 
     monkeypatch.setattr(worker.httpx, "Client", FakeClient)
-    with pytest.raises(worker.RetryableDeliveryError) as error:
-        worker._send_audio(42, track, audio_path)
+    with (
+        open_upload(tmp_path, prepared_fixture(audio_path)) as media,
+        pytest.raises(worker.RetryableDeliveryError) as error,
+    ):
+        worker._send_audio(42, track, media, uuid.uuid4())
     assert error.value.delay_seconds == 300
 
 
@@ -141,7 +153,7 @@ def test_exhausted_claim_notifies_without_media_work(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(worker, "sessions", MagicMock())
     monkeypatch.setattr(worker, "claim_download", claim)
     monkeypatch.setattr(worker, "_notify_failure", notify)
-    monkeypatch.setattr(worker, "_prepare_mp3", download)
+    monkeypatch.setattr(worker, "_prepare_media", download)
 
     worker.run_download(str(job_id))
 

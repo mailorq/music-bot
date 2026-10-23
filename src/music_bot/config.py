@@ -47,6 +47,7 @@ class WorkerSettings(DatabaseSettings):
 
 class Settings(DatabaseSettings):
     bot_token: SecretStr
+    flac_delivery_enabled: bool = False
     spotify_client_id: SecretStr | None = None
     spotify_client_secret: SecretStr | None = None
     soundcloud_client_id: SecretStr | None = None

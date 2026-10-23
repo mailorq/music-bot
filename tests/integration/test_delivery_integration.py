@@ -2,7 +2,6 @@ import importlib
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -21,6 +20,7 @@ from music_bot.storage.postgres import (
     get_download_status,
     mark_delivery_started,
 )
+from tests.media_fixtures import prepare_fixture
 
 pytestmark = pytest.mark.integration
 
@@ -111,7 +111,7 @@ async def test_failed_post_send_commit_is_recovered_without_another_send(
     send = MagicMock(return_value="file-id")
     notify = MagicMock()
     monkeypatch.setattr(worker, "sessions", sync)
-    monkeypatch.setattr(worker, "_prepare_mp3", lambda *args: Path("unused"))
+    monkeypatch.setattr(worker, "_prepare_media", prepare_fixture)
     monkeypatch.setattr(worker, "_send_audio", send)
     monkeypatch.setattr(worker, "_notify_failure", notify)
     monkeypatch.setattr(

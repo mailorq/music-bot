@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
@@ -23,6 +24,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from music_bot.config import WorkerSettings
 from music_bot.jobs.publication import publisher_connection
 from music_bot.jobs.queue import create_celery
+from music_bot.media.contracts import (
+    AudioFormat,
+    MediaOptions,
+    MediaRequest,
+    PreparedMedia,
+    read_prepared,
+)
+from music_bot.media.processing import NoSizeReduction
+from music_bot.media.upload import MediaUpload, open_upload
 from music_bot.models import Track
 from music_bot.runtime.logging import configure_logging, shutdown_logging
 from music_bot.runtime.processes import run_python_sync
@@ -134,15 +144,43 @@ def _telegram_url(method: str) -> str:
     return f"{settings.telegram_api_base_url}/bot{_required_token()}/{method}"
 
 
-def _send_audio(chat_id: int, track: Track, path: Path) -> str:
+def _send_audio(chat_id: int, track: Track, media: MediaUpload, job_id: uuid.UUID) -> str:
+    prepared = media.prepared
+    media.verify_size()
+    data = {
+        "chat_id": str(chat_id),
+        "title": track.title,
+        "performer": track.artist,
+        "duration": str(round(prepared.duration_seconds)),
+        "caption": f"{prepared.format.value.upper()} - "
+        + {
+            "preserved": "Original audio preserved"
+            if prepared.processing == "copy"
+            else "Lossless audio",
+            "compatibility": "Converted for player compatibility",
+            "size": "Converted to fit the file size limit",
+            "compact": "Smaller file at 128 kbps",
+            "legacy": "Audio at 192 kbps",
+        }[prepared.reason],
+    }
+    if prepared.smaller_available:
+        data["reply_markup"] = orjson.dumps(
+            {
+                "inline_keyboard": [
+                    [{"text": "Smaller file", "callback_data": f"compact:{job_id.hex}"}]
+                ]
+            }
+        ).decode()
+    files = {"audio": (prepared.filename, media.audio, prepared.mime_type)}
+    if media.thumbnail is not None:
+        files["thumbnail"] = ("thumbnail.jpg", media.thumbnail, "image/jpeg")
     with (
         httpx.Client(timeout=settings.telegram_timeout_seconds, trust_env=False) as client,
-        path.open("rb") as audio,
         client.stream(
             "POST",
             _telegram_url("sendAudio"),
-            data={"chat_id": str(chat_id), "title": track.title, "performer": track.artist},
-            files={"audio": ("track.mp3", audio, "audio/mpeg")},
+            data=data,
+            files=files,
         ) as response,
     ):
         transient = response.status_code == 429 or response.status_code >= 500
@@ -174,7 +212,9 @@ def _send_audio(chat_id: int, track: Track, path: Path) -> str:
     return parsed.result.audio.file_id
 
 
-def _notify_failure(chat_id: int) -> None:
+def _notify_failure(
+    chat_id: int, text: str = "Could not complete your download. Please try again later."
+) -> None:
     try:
         with (
             httpx.Client(timeout=10, trust_env=False) as client,
@@ -183,7 +223,7 @@ def _notify_failure(chat_id: int) -> None:
                 _telegram_url("sendMessage"),
                 data={
                     "chat_id": str(chat_id),
-                    "text": "Could not complete your download. Please try again later.",
+                    "text": text,
                 },
             ) as response,
         ):
@@ -192,17 +232,24 @@ def _notify_failure(chat_id: int) -> None:
         logger.warning("download failure notification failed")
 
 
-def _prepare_mp3(track: Track, directory: Path) -> Path:
-    run_python_sync(
-        "music_bot.media.job",
-        orjson.dumps(track.model_dump(mode="json")),
-        timeout=_MEDIA_TIMEOUT_SECONDS,
-        arguments=(str(directory),),
-    )
-    output = directory / "track.mp3"
-    if not output.is_file() or not 0 < output.stat().st_size <= 50 * 1024 * 1024:
-        raise RuntimeError("media output is missing")
-    return output
+def _prepare_media(track: Track, directory: Path, options: MediaOptions) -> PreparedMedia:
+    try:
+        run_python_sync(
+            "music_bot.media.job",
+            MediaRequest(track=track, options=options).model_dump_json().encode(),
+            timeout=_MEDIA_TIMEOUT_SECONDS,
+            arguments=(str(directory),),
+        )
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 4:
+            raise NoSizeReduction("original audio is already compact") from error
+        raise
+    prepared = read_prepared(directory)
+    if prepared.mode is not options.mode or (
+        prepared.format is AudioFormat.FLAC and not options.flac_enabled
+    ):
+        raise RuntimeError("media output violates requested profile")
+    return prepared
 
 
 def run_download(job_id: str) -> None:
@@ -226,11 +273,20 @@ def run_download(job_id: str) -> None:
     )
     try:
         track = Track.model_validate_json(orjson.dumps(job.track_data))
+        options = MediaOptions.model_validate_json(orjson.dumps(job.media_options))
         with TemporaryDirectory(prefix=f"music-bot-{os.getpid()}-") as directory:
-            path = _prepare_mp3(track, Path(directory))
-            with database_session(sessions) as session:
-                mark_delivery_started(session, parsed_id, job.attempts)
-            file_id = _send_audio(job.chat_id, track, path)
+            prepared = _prepare_media(track, Path(directory), options)
+            with open_upload(Path(directory), prepared) as media:
+                with database_session(sessions) as session:
+                    mark_delivery_started(session, parsed_id, job.attempts, prepared)
+                file_id = _send_audio(job.chat_id, track, media, parsed_id)
+    except NoSizeReduction:
+        with database_session(sessions) as session:
+            fail_download(session, parsed_id, job.attempts, "no_size_reduction")
+        _notify_failure(
+            job.chat_id, "The original audio is already compact. No additional file was sent."
+        )
+        return
     except RetryableDeliveryError as error:
         with database_session(sessions) as session:
             retrying = fail_download(

@@ -1,4 +1,3 @@
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -7,6 +6,7 @@ import pytest
 from music_bot.media import download
 from music_bot.media.matching import AudioSource
 from music_bot.models import Provider, Track
+from tests.media_fixtures import prepared_fixture
 
 
 def _track(provider: Provider = Provider.YOUTUBE_MUSIC) -> Track:
@@ -68,56 +68,52 @@ def test_catalog_download_rechecks_actual_download_metadata(
     )
     monkeypatch.setattr(download, "YoutubeDL", Ydl)
     with pytest.raises(download.DownloadError):
-        download.Mp3Downloader().download(_track(Provider.SPOTIFY), tmp_path)
+        download.MediaDownloader().download(_track(Provider.SPOTIFY), tmp_path)
     assert closed == [True]
 
 
-@pytest.mark.parametrize(("probed_duration", "valid"), [(259, True), (10, False)])
-def test_download_uses_native_mp3_encoder(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, probed_duration: int, valid: bool
+def test_downloader_passes_validated_source_to_processor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    calls: list[list[str]] = []
+    from types import SimpleNamespace
+    from unittest.mock import Mock
 
-    class FakeYdl:
+    from music_bot.media.contracts import MediaOptions, OutputMode
+
+    source = tmp_path / "source.webm"
+
+    class Extractor:
         def __init__(self, options: dict[str, Any]) -> None:
-            self.path = tmp_path / "source.webm"
+            assert callable(options["format"]) and options["max_filesize"] == 100 * 1024 * 1024
             assert options["external_downloader_args"] == {
                 "ffmpeg_o": ["-fs", str(100 * 1024 * 1024)]
             }
 
-        def __enter__(self) -> FakeYdl:
+        def __enter__(self) -> Extractor:
             return self
 
         def __exit__(self, *args: object) -> None:
-            return None
+            pass
 
         def extract_info(self, url: str, download: bool) -> dict[str, Any]:
             if download:
-                self.path.write_bytes(b"source")
+                source.write_bytes(b"source")
             return {"webpage_url": url, "duration": 259}
 
         def prepare_filename(self, info: dict[str, Any]) -> str:
-            return str(self.path)
+            return str(source)
 
-    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        calls.append(command)
-        if command[0] == "ffmpeg":
-            Path(command[-1]).write_bytes(b"mp3")
-            return subprocess.CompletedProcess(command, 0)
-        return subprocess.CompletedProcess(command, 0, stdout=f"mp3,44100\n{probed_duration}.0\n")
-
-    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
-    monkeypatch.setattr(download.subprocess, "run", fake_run)
-
-    if valid:
-        assert download.Mp3Downloader().download(_track(), tmp_path).name == "track.mp3"
-    else:
-        with pytest.raises(download.DownloadError, match="invalid mp3 output"):
-            download.Mp3Downloader().download(_track(), tmp_path)
-    assert "libmp3lame" in calls[0]
-    assert "-f" in calls[0]
-    assert "file,pipe" in calls[0]
-    assert calls[1][0] == "ffprobe"
+    output = tmp_path / "track.mp3"
+    output.write_bytes(b"audio")
+    options = MediaOptions(mode=OutputMode.AUTO, policy_version=1)
+    result = prepared_fixture(output, options)
+    prepare = Mock(return_value=result)
+    pictures = object()
+    monkeypatch.setattr(download, "YoutubeDL", Extractor)
+    monkeypatch.setattr(download, "MediaProcessor", lambda *_: SimpleNamespace(prepare=prepare))
+    monkeypatch.setattr(download, "prepare_pictures", lambda *_: pictures)
+    assert download.MediaDownloader().download(_track(), tmp_path, options) is result
+    prepare.assert_called_once_with(source, tmp_path, _track(), options, pictures)
 
 
 def test_download_rejects_long_audio(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -138,7 +134,7 @@ def test_download_rejects_long_audio(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
 
     with pytest.raises(download.DownloadError, match="duration"):
-        download.Mp3Downloader().download(_track(), tmp_path)
+        download.MediaDownloader().download(_track(), tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -163,7 +159,7 @@ def test_download_rejects_unknown_or_invalid_duration(
 
     monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
     with pytest.raises(download.DownloadError, match="duration"):
-        download.Mp3Downloader().download(_track(), tmp_path)
+        download.MediaDownloader().download(_track(), tmp_path)
 
 
 def test_download_rejects_untrusted_extractor_url(
@@ -185,55 +181,7 @@ def test_download_rejects_untrusted_extractor_url(
 
     monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
     with pytest.raises(download.DownloadError, match="source url"):
-        download.Mp3Downloader().download(_track(), tmp_path)
-
-
-@pytest.mark.parametrize("failure", [subprocess.CalledProcessError, subprocess.TimeoutExpired])
-def test_invalid_cover_retries_conversion_without_cover(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: type[Exception]
-) -> None:
-    class FakeYdl:
-        def __init__(self, options: dict[str, Any]) -> None:
-            pass
-
-        def __enter__(self) -> FakeYdl:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def extract_info(self, url: str, download: bool) -> dict[str, Any]:
-            if download:
-                (tmp_path / "source.webm").write_bytes(b"audio")
-            return {"webpage_url": url, "duration": 60}
-
-        def prepare_filename(self, info: dict[str, Any]) -> str:
-            return str(tmp_path / "source.webm")
-
-    artwork = tmp_path / "artwork.jpg"
-    artwork.write_bytes(b"invalid image")
-    calls: list[list[str]] = []
-
-    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        if command[0] == "ffprobe":
-            return subprocess.CompletedProcess(command, 0, stdout="mp3,44100\n60.0\n")
-        calls.append(command)
-        if str(artwork) in command:
-            raise (
-                failure(1, command)
-                if failure is subprocess.CalledProcessError
-                else failure(command, 1)
-            )
-        Path(command[-1]).write_bytes(b"mp3")
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
-    monkeypatch.setattr(download.subprocess, "run", fake_run)
-    monkeypatch.setattr(download.Mp3Downloader, "_download_artwork", lambda *args: artwork)
-
-    assert download.Mp3Downloader().download(_track(), tmp_path).name == "track.mp3"
-    assert len(calls) == 2
-    assert str(artwork) not in calls[1]
+        download.MediaDownloader().download(_track(), tmp_path)
 
 
 def test_download_stops_oversized_stream_without_content_length(
@@ -259,7 +207,7 @@ def test_download_stops_oversized_stream_without_content_length(
     monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
 
     with pytest.raises(download.DownloadError, match="size limit"):
-        download.Mp3Downloader().download(_track(), tmp_path)
+        download.MediaDownloader().download(_track(), tmp_path)
 
 
 def test_download_rejects_playlist_even_if_extractor_selects_first_entry() -> None:
@@ -285,7 +233,7 @@ def test_direct_download_rejects_changed_track_before_network(
 
     monkeypatch.setattr(download, "YoutubeDL", forbidden)
     with pytest.raises(download.DownloadError, match="identity"):
-        download.Mp3Downloader().download(track, tmp_path)
+        download.MediaDownloader().download(track, tmp_path)
 
 
 def test_pending_apple_job_with_former_canonical_url_preserves_identity() -> None:
@@ -298,8 +246,8 @@ def test_pending_apple_job_with_former_canonical_url_preserves_identity() -> Non
         url="https://music.apple.com/us/album/never-gonna-give-you-up/1559885420?i=1559885421",
         direct=True,
     )
-    assert download.Mp3Downloader._valid_direct_identity(track, track.url)
-    assert not download.Mp3Downloader._valid_direct_identity(
+    assert download.MediaDownloader._valid_direct_identity(track, track.url)
+    assert not download.MediaDownloader._valid_direct_identity(
         track, "https://music.apple.com/us/song/1559885422"
     )
 
@@ -336,4 +284,4 @@ def test_direct_download_strips_playlist_fields_before_second_fetch(
 
     monkeypatch.setattr(download, "YoutubeDL", FakeYdl)
     with pytest.raises(RuntimeError, match="second fetch observed"):
-        download.Mp3Downloader().download(track, tmp_path)
+        download.MediaDownloader().download(track, tmp_path)

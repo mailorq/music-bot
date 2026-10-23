@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import re
+import uuid
 from time import monotonic
 
 from aiogram.enums import ChatType, MessageEntityType
@@ -23,6 +24,7 @@ from music_bot.catalog.url_parser import (
 from music_bot.catalog.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
 from music_bot.config import Settings
 from music_bot.jobs.admission import DownloadAdmission
+from music_bot.media.contracts import LEGACY_OPTIONS, MediaOptions, OutputMode
 from music_bot.models import SearchQuery, Track
 from music_bot.runtime.metrics import (
     CALLBACK_REQUESTS,
@@ -34,7 +36,8 @@ from music_bot.runtime.metrics import (
 from music_bot.storage.redis import RateLimiter, ResultStore, SearchCache
 
 logger = logging.getLogger(__name__)
-_RESULT_CALLBACK = re.compile(r"^(view|download):([A-Za-z0-9_-]{12}):([0-9])$")
+_RESULT_CALLBACK = re.compile(r"^(view|download|auto):([A-Za-z0-9_-]{12}):([0-9])$")
+_COMPACT_CALLBACK = re.compile(r"^compact:([0-9a-f]{32})$")
 
 
 class BotHandlers:
@@ -198,7 +201,14 @@ class BotHandlers:
             return
         DIRECT_REQUESTS.labels("ok").inc()
         await self._schedule_download(
-            message, user_id, "", 0, track, request_key=request_key, dedupe_active_track=True
+            message,
+            user_id,
+            "",
+            0,
+            track,
+            request_key=request_key,
+            dedupe_active_track=True,
+            media_options=self._automatic_options(),
         )
 
     async def _search_cached(self, query: str) -> list[Track] | None:
@@ -250,6 +260,16 @@ class BotHandlers:
             await callback.answer("This result is unavailable.")
             return
         match = _RESULT_CALLBACK.fullmatch(callback.data)
+        compact = _COMPACT_CALLBACK.fullmatch(callback.data)
+        if compact is not None:
+            await callback.answer("Checking the download queue...")
+            result = await self.admission.admit_compact(
+                user_id=callback.from_user.id,
+                chat_id=callback.message.chat.id,
+                parent_id=uuid.UUID(hex=compact.group(1)),
+            )
+            await callback.message.answer(_admission_text(result.kind, result.status, direct=False))
+            return
         if match is None:
             CALLBACK_REQUESTS.labels("unknown").inc()
             await callback.answer("Unknown action.")
@@ -270,15 +290,18 @@ class BotHandlers:
             return
         CALLBACK_REQUESTS.labels(match.group(1)).inc()
         await callback.answer(
-            "Checking the download queue..." if match.group(1) == "download" else None
+            "Checking the download queue..." if match.group(1) in {"download", "auto"} else None
         )
-        if match.group(1) == "download":
+        if match.group(1) in {"download", "auto"}:
             await self._schedule_download(
                 callback.message,
                 callback.from_user.id,
                 match.group(2),
                 int(match.group(3)),
                 track,
+                media_options=self._automatic_options()
+                if match.group(1) == "auto"
+                else LEGACY_OPTIONS,
             )
             return
         caption, markup = track_detail_view(track, match.group(2), int(match.group(3)))
@@ -303,47 +326,55 @@ class BotHandlers:
         track: Track,
         request_key: str | None = None,
         dedupe_active_track: bool = False,
+        media_options: MediaOptions = LEGACY_OPTIONS,
     ) -> None:
         if request_key is None:
-            request_key = hashlib.sha256(f"{user_id}:{token}:{index}".encode()).hexdigest()
+            identity = f"{user_id}:{token}:{index}"
+            if media_options.mode is not OutputMode.LEGACY_MP3:
+                identity = f"{media_options.mode.value}:{media_options.policy_version}:{identity}"
+            request_key = hashlib.sha256(identity.encode()).hexdigest()
         result = await self.admission.admit(
             user_id=user_id,
             chat_id=message.chat.id,
             track=track,
             request_key=request_key,
             dedupe_active_track=dedupe_active_track,
+            media_options=media_options,
         )
-        unavailable = "The download queue is temporarily unavailable. Please try again later."
-        if result.kind in {"existing", "duplicate"}:
-            status_text = {
-                "failed": (
-                    "Download failed. Please send the link again."
-                    if track.direct
-                    else "Download failed. Please search again."
-                ),
-                "delivery_unknown": (
-                    "Delivery could not be confirmed. Check this chat before trying again."
-                ),
-            }
-            if result.kind == "existing":
-                status_text.update(
-                    sent="The MP3 has already been sent.",
-                    pending="This download has already been requested.",
-                    processing="Your download is being processed.",
-                )
-            text = status_text.get(
-                result.status or "",
-                unavailable
-                if result.kind == "existing"
-                else "This download has already been requested.",
-            )
-        else:
-            text = {
-                "busy": "The download queue is busy. Please try again later.",
-                "full": "The download queue is busy. Please try again later.",
-                "in_flight": "Your request is already being processed.",
-                "rate_limited": "You've reached the download limit. Please try again later.",
-                "created": "Download queued. You'll receive the MP3 when it's ready.",
-                "unavailable": unavailable,
-            }[result.kind]
-        await message.answer(text)
+        await message.answer(_admission_text(result.kind, result.status, direct=track.direct))
+
+    def _automatic_options(self) -> MediaOptions:
+        return MediaOptions(
+            mode=OutputMode.AUTO, policy_version=1, flac_enabled=self.settings.flac_delivery_enabled
+        )
+
+
+def _admission_text(kind: str, status: str | None, *, direct: bool) -> str:
+    unavailable = "The download queue is temporarily unavailable. Please try again later."
+    if kind in {"existing", "duplicate"}:
+        if kind == "duplicate" and status in {"pending", "processing", "sent"}:
+            return "This download has already been requested."
+        statuses = {
+            "no_size_reduction": (
+                "The original audio is already compact. No additional file was sent."
+            ),
+            "failed": "Download failed. Please send the link again."
+            if direct
+            else "Download failed. Please search again.",
+            "delivery_unknown": (
+                "Delivery could not be confirmed. Check this chat before trying again."
+            ),
+            "sent": "The audio has already been sent.",
+            "pending": "This download has already been requested.",
+            "processing": "Your download is being processed.",
+        }
+        return statuses.get(status or "", unavailable)
+    return {
+        "busy": "The download queue is busy. Please try again later.",
+        "full": "The download queue is busy. Please try again later.",
+        "in_flight": "Your request is already being processed.",
+        "rate_limited": "You've reached the download limit. Please try again later.",
+        "created": "Download queued. You'll receive the audio when it's ready.",
+        "unavailable": unavailable,
+        "expired": "This download option is unavailable or has expired.",
+    }[kind]

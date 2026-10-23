@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from music_bot.media import job
+from music_bot.media.contracts import MediaRequest
 from music_bot.models import CatalogMetadata, Provider, Track
 
 
@@ -23,14 +24,17 @@ def test_media_input_bounds_preserve_large_catalog_metadata(
             artists=("\U0001f600" * 250,) * 20, album_artists=("\U0001f600" * 250,) * 20
         ),
     )
-    payload = b"x" * 65537 if oversized else track.model_dump_json().encode()
+    payload = b"x" * 65537 if oversized else MediaRequest(track=track).model_dump_json().encode()
     assert len(payload) > 8192
     captured: list[Track] = []
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload)))
     monkeypatch.setattr(sys, "argv", ["job", str(tmp_path)])
     monkeypatch.setattr(
-        job.Mp3Downloader, "download", lambda self, received, directory: captured.append(received)
+        job.MediaDownloader,
+        "download",
+        lambda self, received, directory, options: captured.append(received),
     )
+    monkeypatch.setattr(job, "write_prepared", lambda *args: None)
     if oversized:
         with pytest.raises(ValueError, match="too large"):
             job.run()

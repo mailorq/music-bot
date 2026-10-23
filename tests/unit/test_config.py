@@ -26,7 +26,7 @@ def test_database_and_beat_settings_do_not_require_bot_token(
 ) -> None:
     monkeypatch.delenv("BOT_TOKEN", raising=False)
     assert DatabaseSettings().database_sync_url.startswith("postgresql+psycopg://")
-    assert WorkerSettings().bot_token is None
+    assert WorkerSettings(_env_file=None).bot_token is None
 
 
 @pytest.mark.parametrize(

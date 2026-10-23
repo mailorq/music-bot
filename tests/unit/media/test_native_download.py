@@ -62,9 +62,9 @@ def test_twenty_minute_audio_survives_mp3_frame_padding(
         duration_seconds=1200,
         direct=True,
     )
-    output = download.Mp3Downloader().download(track, tmp_path)
-    assert output.name == "track.mp3"
-    assert 0 < output.stat().st_size < 50 * 1024 * 1024
+    output = download.MediaDownloader().download(track, tmp_path)
+    assert output.filename == "track.mp3"
+    assert 0 < (tmp_path / output.filename).stat().st_size < 50 * 1024 * 1024
 
 
 @pytest.mark.parametrize("duration, rate", [(1201.0, 8000), (1200.06, 48000), (1200.0, 0)])

@@ -1,6 +1,6 @@
 # music bot
 
-Telegram bot for catalog search and direct single-track links from YouTube Music, YouTube, Spotify, Apple Music, SoundCloud and Bandcamp. Search results provide open-track and download-MP3 actions. Direct links create a download job without a result session. Spotify and iTunes supply metadata; audio is matched on YouTube by artist, title and duration. Output is MP3 with available artwork, 30-1200 seconds and at most 50 MiB.
+Telegram bot for catalog search and direct single-track links from YouTube Music, YouTube, Spotify, Apple Music, SoundCloud and Bandcamp. Search results provide open-track and download actions. Direct links create a download job without a result session. Spotify and iTunes supply metadata; audio is matched on YouTube by artist, title and duration. Output preserves compatible source audio, includes available artwork and stays within 30-1200 seconds and 50,000,000 bytes.
 
 Bot messages and buttons are in English. Track titles and artist names retain their original language.
 
@@ -28,7 +28,7 @@ celery beat -> dispatcher -> rabbitmq music-downloads
                               v
                        media worker (2 slots)
                          |-- yt-dlp
-                         |-- ffmpeg/libmp3lame and ffprobe
+                         |-- native copy/remux, FLAC or libmp3lame; ffprobe
                          |-- durable delivery-start marker
                          +-- Telegram sendAudio
 
@@ -45,11 +45,32 @@ One Compose host contains one bot, two media slots and single datastore instance
 | Frontend | Telegram private messages and inline actions |
 | Backend | Python 3.14, aiogram, Pydantic, SQLAlchemy, Celery, httpx |
 | Providers | ytmusicapi, spotipy, soundcloud-v2, iTunes REST, yt-dlp |
+| Media metadata | Mutagen for M4A freeform tags; FFmpeg for catalog tags and artwork |
 | Storage | PostgreSQL 18, Redis 8 for rate limits, Redis 8 for cache, RabbitMQ 4 |
 | Infra | Docker Compose, ffmpeg/libmp3lame, Deno/EJS, Prometheus, Grafana, Loki, Alloy |
 | Quality | pytest, Ruff, strict mypy, Alembic, Locust, GitHub Actions |
 
 SoundCloud uses an unofficial frontend API. Bandcamp public search is undocumented. Provider availability, credentials and platform quotas constrain catalog results. Artist/title matching with a duration tolerance of five seconds or two percent, whichever is greater, cannot prove recording identity and may reject valid variants. The keyless iTunes API has no documented ISRC field; ISRC remains optional.
+
+## Audio output
+
+| Actual source | Automatic output |
+|---|---|
+| Compatible mono/stereo MP3 | MP3 stream copy |
+| Mono/stereo AAC-LC up to 96 kHz | M4A remux without audio encoding |
+| Native FLAC at 16/24/32 bits | FLAC stream copy when enabled |
+| Integer PCM16/24 or ALAC16/24 | FLAC at compression level 5 when enabled |
+| Opus, Vorbis or incompatible supported lossy profile | MP3 at a 320 kbps target |
+| Lossless with FLAC disabled | MP3 at a 320 kbps target |
+| Explicit smaller-file request | MP3 at a 128 kbps target |
+
+Actual codecs come from ffprobe, not file extensions. Automatic mode rejects unsupported PCM32 and floating-point PCM instead of silently reducing precision. Compatible copy/lossless paths preserve sample rate and channels; MP3 conversion uses a supported rate no higher than the source and at most two channels. yt-dlp retains its preferred eligible source; a compatible alternative can replace Opus only within a known equal provider quality tier with matching measured dimensions and preferences. This does not establish perceptual equivalence between lossy codecs.
+
+All outputs use `sendAudio`; document and voice delivery are absent. The [documented Telegram contract](https://core.telegram.org/bots/api#sendaudio) covers MP3 and M4A. FLAC delivery requires `FLAC_DELIVERY_ENABLED=true` and client acceptance for the deployment. The default is false. A rejected or uncertain FLAC upload does not trigger a second MP3 upload.
+
+Final tags, embedded JPEG artwork and M4A freeform tags precede the 50,000,000-byte check. Oversized artwork is reduced before a lossy size fallback when artwork alone accounts for the overflow. Oversized lossless/copy output falls back to MP3 320, then 256 if required. Candidates are deleted before replacement. Files are never made to fit by truncating duration or stopping the muxer at a byte limit.
+
+A delivered automatic file offers `Smaller file` only when a 128 kbps estimate saves at least 20 percent and 256 KiB. Preparation checks the actual reduction again; an already compact source produces a notice without another audio upload. The action re-extracts the bounded source using the original catalog snapshot. Parent job ownership, chat, successful delivery, eligibility and seven-day retention are checked in PostgreSQL before reserving quota. Replayed clicks share one durable request key and use the same rate limits as normal downloads.
 
 ## Security
 
@@ -93,9 +114,9 @@ Direct input requires HTTPS, exact approved hosts, no credentials, explicit port
 
 Short-link calls have two-second deadlines and do not follow arbitrary redirects. Spotify oEmbed responses are bounded to 16 KiB. Apple HTTP responses are bounded to 64 KiB. Provider identity and playlist-shaped extractor results are checked before media work. Shorts links, sets, private tracks and arbitrary Bandcamp custom domains are outside the contract.
 
-The media child has a 450-second wall deadline; Celery has a 600-second hard limit. Source, MP3 and artwork limits are 100 MiB, 50 MiB and 2 MiB. Catalog audio selection has a shared 12-second deadline. Artwork fetching and probing have a separate 12-second total deadline, three-second HTTP timeouts and a five-second probe timeout. Artwork requires identity HTTP encoding, a matching JPEG/PNG/WebP signature, at most 2048 pixels per dimension and a restricted native image demuxer/decoder. ffmpeg accepts local file/pipe protocols for conversion. Artwork failure permits an audio-only output within the media deadline.
+The media child has a 450-second wall deadline; Celery has a 600-second hard limit. Source, completed output and artwork limits are 100 MiB, 50,000,000 bytes and 2 MiB. Catalog audio selection has a shared 12-second deadline. Artwork fetching and probing have a separate 12-second total deadline, three-second HTTP timeouts and a five-second probe timeout. Artwork requires identity HTTP encoding, a matching JPEG/PNG/WebP signature, at most 2048 pixels per dimension and a restricted native image demuxer/decoder. ffmpeg accepts local file/pipe protocols for conversion. Artwork normalization and thumbnail generation each have a five-second timeout. Embedded artwork is one normalized JPEG; the separate upload thumbnail is JPEG, at most 320x320 pixels and below 200,000 bytes. Artwork failure permits an audio-only output within the media deadline. Native probes are bounded to 8 KiB, decoding checks to 90 seconds per pass and conversion to 240 seconds per attempt; the shared 450-second deadline bounds all retries.
 
-Source duration remains strictly 30-1200 seconds. The MP3 container duration may include encoder delay and end padding; verification allows at most two 1152-sample frames beyond the output ceiling, calculated from the encoded sample rate. ffmpeg still limits audio content to 1200 seconds.
+Source and final duration checks use complete native decoding with strict error handling. Accurate stream timestamps take precedence over rounded container duration. MP3/AAC may include at most two codec frames of encoder padding (1152/1024 samples per frame). Raw ADTS duration estimates are replaced by the decoded sample count. Declared and decoded sample completion must agree for other containers; catalog matching tolerance cannot admit an incomplete file. The upload duration is supplied explicitly from the verified result.
 
 ### Configuration and perimeter
 
@@ -123,7 +144,7 @@ Dispatch commits a 120-second republish deadline before publishing with confirms
 
 Worker and dispatcher database scopes share a five-second client budget from pool checkout through transaction cleanup. Expiry closes the psycopg connection without waiting for server cancellation; the pool discards it. Pool checkout is limited to one second, connection attempts to three seconds and server statements to three seconds. A connection attempt started before expiry can extend the scope to eight seconds. System DNS resolution is outside these socket deadlines; use a numeric `hostaddr` when a bounded resolver is unavailable. A lost commit response remains an uncertain outcome.
 
-A worker claims a 720-second lease, prepares media and commits `delivery_started_at` before POST. Explicit connection failures, 429 and 5xx responses may retry up to three attempts. Retry transitions clear the marker. Unknown transport outcomes or unusable success responses terminate as `failed/delivery_unknown` without a failure notice or automatic resend. A successful send retries only database persistence. Expired marked claims become unknown; expired unmarked claims can resume.
+A worker claims a 720-second lease, prepares media and validates an 8 KiB sidecar with fixed format-derived paths and MIME types. Opened regular audio/thumbnail descriptors pass exact-size checks before the worker commits prepared facts and `delivery_started_at` under the attempt fence. The same descriptors are checked again before POST and remain open through delivery. Explicit connection failures, 429 and 5xx responses may retry up to three attempts. Retry transitions clear the marker. Unknown transport outcomes or unusable success responses terminate as `failed/delivery_unknown` without a failure notice or automatic resend. A successful send retries only database persistence. Expired marked claims become unknown; expired unmarked claims can resume.
 
 A crash between the marker commit and POST can leave an unsent track unknown. The bot reports an unknown delivery outcome without prompting an automatic retry. A 5xx retry can still duplicate an external side effect. Telegram has no shared idempotency key, so exactly-once delivery is not guaranteed. Reconciliation and recovery procedures are in [operations.md](docs/operations.md).
 
@@ -138,6 +159,9 @@ A crash between the marker commit and POST can leave an unsent track unknown. Th
 | Database waits | Server timeouts cannot release a client waiting on lost replies | Shared client budget and connection discard on expiry | Commit outcome can remain unknown; DNS requires a separate bound |
 | Delivery | External send and database completion are not atomic | Durable start marker and conservative unknown recovery | Possible abandoned unsent job requires reconciliation |
 | Media CPU | Encoding must not block ingress | Native ffmpeg/libmp3lame in isolated worker children | Two slots and upstream downloads bound throughput |
+| Audio quality | Re-encoding compatible lossy audio discards information | Actual codec probes, stream copy/remux and bounded lossless conversion | Unsupported high-precision PCM is rejected; compatibility/size conversion is disclosed |
+| Output state | Retries must retain the chosen policy | Durable media options and fenced prepared facts separate from catalog Track | Updated workers must precede automatic-mode ingress |
+| Compact action | Search sessions expire before delivered files | Parent-owned PostgreSQL action and deterministic request key | Seven-day availability; source extraction can fail |
 | Transport | No independent provider-service requirement | RabbitMQ/Celery for durable jobs; local provider adapters | Operational cost of broker and scheduler |
 
 ## Repository layout
@@ -182,6 +206,7 @@ Copy `.env.example` to `.env` and provide independent URL-safe random passwords.
 |---|---|
 | `RABBITMQ_HOSTNAME` | Stable broker node hostname; defaults to `rabbitmq`, preserve the existing name for an occupied volume |
 | `BOT_TOKEN` | Telegram token |
+| `FLAC_DELIVERY_ENABLED` | Opt-in FLAC through sendAudio; false by default, captured when a job is admitted |
 | `POSTGRES_PASSWORD` | Bootstrap/migration credential |
 | `POSTGRES_RUNTIME_PASSWORD` | Runtime DML credential, distinct from bootstrap |
 | `REDIS_RATE_PASSWORD`, `REDIS_CACHE_PASSWORD`, `RABBITMQ_PASSWORD` | Datastore credentials |
@@ -203,7 +228,7 @@ uv run mypy
 uv run pytest -q -m "not integration"
 ```
 
-Integration requires PostgreSQL, Redis and RabbitMQ. Set `TEST_DATABASE_URL`, `TEST_DATABASE_SYNC_URL`, `TEST_DATABASE_RUNTIME_URL`, `TEST_REDIS_URL`, `TEST_RABBITMQ_URL` and matching worker URLs. Apply `alembic upgrade head`, then run `uv run pytest -q -m integration`. CI builds the packaged image, tests actual imports through the native guard, MP3 codecs, SDK lifecycle/resource bounds and prefork task consumption.
+Integration requires PostgreSQL, Redis and RabbitMQ. Set `TEST_DATABASE_URL`, `TEST_DATABASE_SYNC_URL`, `TEST_DATABASE_RUNTIME_URL`, `TEST_REDIS_URL`, `TEST_RABBITMQ_URL` and matching worker URLs. Apply `alembic upgrade head`, then run `uv run pytest -q -m integration`. CI builds the packaged image and tests guarded imports, media codecs, SDK lifecycle/resource bounds and prefork task consumption. Native media tests require Linux and FFmpeg; run `tests/unit/media` in the built runtime with the test dependencies installed. They verify decoded sample hashes for copy/lossless paths, catalog tags, artwork, truncation rejection and sample-rate fallback.
 
 Offline SDK smoke checks run `loadtest/scenarios/sdk_runtime.py` and `loadtest/scenarios/sdk_contention.py` sequentially in one container without network access. They cover SDK reuse, shared admission, partial IPC cancellation, shutdown, child reaping and descriptor recovery.
 

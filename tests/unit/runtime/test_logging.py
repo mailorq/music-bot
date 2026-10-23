@@ -2,6 +2,7 @@ import importlib
 import logging
 import multiprocessing
 import time
+import uuid
 from collections.abc import Iterator
 from multiprocessing.synchronize import Event
 from pathlib import Path
@@ -10,8 +11,10 @@ import httpx
 import pytest
 from concurrent_log_handler import ConcurrentRotatingFileHandler
 
+from music_bot.media.upload import open_upload
 from music_bot.models import Provider, Track
 from music_bot.runtime.logging import configure_logging, shutdown_logging
+from tests.media_fixtures import prepared_fixture
 
 
 @pytest.fixture(autouse=True)
@@ -95,7 +98,8 @@ def test_telegram_token_is_absent_from_audio_and_failure_logs(
         url="https://music.youtube.com/watch?v=sample",
     )
 
-    assert worker._send_audio(42, track, path) == "file-id"
+    with open_upload(tmp_path, prepared_fixture(path)) as media:
+        assert worker._send_audio(42, track, media, uuid.uuid4()) == "file-id"
     worker._notify_failure(42)
     logging.getLogger("test").warning("secret seen: %s", token)
     assert shutdown_logging()

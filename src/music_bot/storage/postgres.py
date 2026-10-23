@@ -155,8 +155,9 @@ async def enqueue_download(
             )
             if existing is not None:
                 status = (
-                    "delivery_unknown"
-                    if existing.error_code == "delivery_unknown"
+                    existing.error_code
+                    if existing.error_code is not None
+                    and existing.error_code in {"delivery_unknown", "no_size_reduction"}
                     else existing.status
                 )
                 return EnqueuedDownload(existing.id, status, False)
@@ -384,7 +385,10 @@ async def get_download_status(
         return await session.scalar(
             select(
                 case(
-                    (DownloadJob.error_code == "delivery_unknown", "delivery_unknown"),
+                    (
+                        DownloadJob.error_code.in_(("delivery_unknown", "no_size_reduction")),
+                        DownloadJob.error_code,
+                    ),
                     else_=DownloadJob.status,
                 )
             ).where(DownloadJob.request_key == request_key)

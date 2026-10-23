@@ -54,10 +54,14 @@ def track() -> Track:
 @pytest.mark.parametrize(
     "result,text",
     [
-        (AdmissionResult("existing", "sent"), "The MP3 has already been sent."),
+        (AdmissionResult("existing", "sent"), "The audio has already been sent."),
         (AdmissionResult("existing", "pending"), "This download has already been requested."),
         (AdmissionResult("existing", "processing"), "Your download is being processed."),
         (AdmissionResult("existing", "failed"), "Download failed. Please search again."),
+        (
+            AdmissionResult("existing", "no_size_reduction"),
+            "The original audio is already compact. No additional file was sent.",
+        ),
         (AdmissionResult("duplicate", "processing"), "This download has already been requested."),
         (AdmissionResult("duplicate", "sent"), "This download has already been requested."),
         (AdmissionResult("duplicate", "failed"), "Download failed. Please search again."),
@@ -76,7 +80,7 @@ def track() -> Track:
         ),
         (
             AdmissionResult("created", "pending"),
-            "Download queued. You'll receive the MP3 when it's ready.",
+            "Download queued. You'll receive the audio when it's ready.",
         ),
         (AdmissionResult("busy"), "The download queue is busy. Please try again later."),
         (AdmissionResult("full"), "The download queue is busy. Please try again later."),
@@ -101,6 +105,7 @@ async def test_admission_result_is_rendered_without_changing_request_identity(
         track=track,
         request_key=hashlib.sha256(b"42:abcdefghijkl:0").hexdigest(),
         dedupe_active_track=False,
+        media_options=admission.LEGACY_OPTIONS,
     )
 
 
@@ -145,7 +150,7 @@ async def test_slow_telegram_reply_does_not_hold_admission_capacity(
         await asyncio.wait_for(entered.wait(), 1)
         second = FakeMessage()
         await handlers._schedule_download(second, 42, "abcdefghijkl", 1, track)
-        assert second.replies == ["Download queued. You'll receive the MP3 when it's ready."]
+        assert second.replies == ["Download queued. You'll receive the audio when it's ready."]
         assert flow.enqueue.await_count == 2
         flow.limiter.release_download.assert_not_awaited()
     finally:

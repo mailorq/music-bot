@@ -97,7 +97,7 @@ def main() -> None:
             time.sleep(4.1)
         user_id = first + index
         assert webhook(user_id, url) == 200
-        assert reply(user_id) == "Download queued. You'll receive the MP3 when it's ready."
+        assert reply(user_id) == "Download queued. You'll receive the audio when it's ready."
         if index == 8:
             assert webhook(user_id, url) == 200
             assert reply(user_id) == "This download has already been requested."

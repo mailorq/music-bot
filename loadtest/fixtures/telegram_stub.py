@@ -29,23 +29,49 @@ async def send_audio(request: web.Request) -> web.Response:
     chat_id: int | None = None
     received = 0
     files = 0
+    markup = ""
+    formats = {"track.mp3": "audio/mpeg", "track.m4a": "audio/mp4", "track.flac": "audio/flac"}
     while part := await reader.next():
         if not isinstance(part, BodyPartReader):
             raise web.HTTPBadRequest()
         if part.name == "audio":
+            if formats.get(part.filename or "") != part.headers.get("Content-Type"):
+                raise web.HTTPBadRequest()
             files += 1
+            prefix = bytearray()
             while chunk := await part.read_chunk(64 * 1024):
+                if len(prefix) < 16:
+                    prefix.extend(chunk[: 16 - len(prefix)])
                 received += len(chunk)
-                if received > 50 * 1024 * 1024:
-                    raise web.HTTPRequestEntityTooLarge(
-                        max_size=50 * 1024 * 1024, actual_size=received
-                    )
+                if received > 50_000_000:
+                    raise web.HTTPRequestEntityTooLarge(max_size=50_000_000, actual_size=received)
+            valid_header = {
+                "track.mp3": prefix.startswith(b"ID3")
+                or (len(prefix) >= 2 and prefix[0] == 255 and prefix[1] & 224 == 224),
+                "track.m4a": prefix[4:8] == b"ftyp",
+                "track.flac": prefix.startswith(b"fLaC"),
+            }[part.filename or ""]
+            if not valid_header:
+                raise web.HTTPBadRequest()
+        elif part.name == "thumbnail":
+            thumbnail = bytearray()
+            while chunk := await part.read_chunk(4096):
+                thumbnail.extend(chunk)
+                if len(thumbnail) >= 200000:
+                    raise web.HTTPBadRequest()
+            if (
+                not thumbnail.startswith(b"\xff\xd8\xff")
+                or part.headers.get("Content-Type") != "image/jpeg"
+            ):
+                raise web.HTTPBadRequest()
         else:
             value = await part.read_chunk(1024)
             if not part.at_eof():
                 raise web.HTTPBadRequest()
             if part.name == "chat_id":
                 chat_id = int(value)
+            elif part.name == "reply_markup":
+                markup = value.decode()
     if chat_id is None or files != 1 or received == 0:
         raise web.HTTPBadRequest()
     audio_bytes += received
@@ -66,6 +92,8 @@ async def send_audio(request: web.Request) -> web.Response:
         if request.transport is not None:
             request.transport.abort()
         return web.Response()
+    if markup:
+        record_callbacks(chat_id, markup)
     return web.json_response(
         {
             "ok": True,
@@ -91,8 +119,8 @@ def record_callbacks(chat_id: int, markup: str, message_text: str = "") -> None:
         for button in row:
             data = button.get("callback_data", "")
             action = data.partition(":")[0]
-            if action in {"view", "download"}:
-                latest.setdefault(chat_id, {})[action] = data
+            if action in {"view", "download", "auto", "compact"}:
+                latest.setdefault(chat_id, {})["download" if action == "auto" else action] = data
                 latest_text[chat_id] = message_text
 
 

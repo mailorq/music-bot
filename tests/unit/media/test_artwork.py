@@ -125,7 +125,10 @@ def test_slow_cover_releases_http_stream(
 def test_native_cover_and_mp3_attachment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, suffix: str, size: int, frames: int
 ) -> None:
-    from music_bot.media.download import Mp3Downloader
+    from music_bot.media.contracts import AudioFormat
+    from music_bot.media.pictures import prepare_pictures
+    from music_bot.media.probe import probe_audio
+    from music_bot.media.processing import MediaProcessor, ProcessingPlan
     from music_bot.models import Provider, Track
 
     image = tmp_path / f"sample.{suffix}"
@@ -201,7 +204,15 @@ def test_native_cover_and_mp3_attachment(
         duration_seconds=30,
     )
     output = tmp_path / "track.mp3"
-    Mp3Downloader()._convert(source, output, track, cover)
+    pictures = prepare_pictures(_URL, tmp_path, "ffmpeg", "ffprobe")
+    MediaProcessor().convert(
+        source,
+        output,
+        track,
+        probe_audio(source),
+        ProcessingPlan(AudioFormat.MP3, "transcoded", "legacy", 192),
+        pictures.embedded,
+    )
     probe = subprocess.run(
         [
             "ffprobe",

@@ -183,7 +183,7 @@ class BotUser(HttpUser):
             ) as response:
                 if response.status_code == 200:
                     body = str(response.json()["text"])
-                    if body == "Download queued. You'll receive the MP3 when it's ready.":
+                    if body == "Download queued. You'll receive the audio when it's ready.":
                         response.request_meta["name"] = "stub/direct-admitted"
                         response.success()
                     elif body in (

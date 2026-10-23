@@ -28,6 +28,7 @@ from music_bot.catalog.url_parser import (
 )
 from music_bot.catalog.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
 from music_bot.config import Settings
+from music_bot.media.contracts import MediaRequest
 from music_bot.media.download import valid_mp3_duration
 from music_bot.models import Provider, Track
 
@@ -209,7 +210,7 @@ def check_audio(track: Track) -> Result:
         with TemporaryDirectory(prefix="music-bot-live-") as directory:
             subprocess.run(
                 [sys.executable, "-m", "music_bot.media.job", directory],
-                input=track.model_dump_json().encode(),
+                input=MediaRequest(track=track).model_dump_json().encode(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=True,

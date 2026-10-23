@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from music_bot.storage.sync_database import create_sync_sessions, database_session
+from tests.media_fixtures import prepare_fixture
 
 pytestmark = pytest.mark.integration
 
@@ -161,6 +162,7 @@ def _check_delivery(url: str) -> None:
                     user_id=42,
                     chat_id=42,
                     track_data=track.model_dump(mode="json"),
+                    media_options={},
                     status="pending",
                     attempts=0,
                     created_at=now,
@@ -202,7 +204,7 @@ def _check_delivery(url: str) -> None:
             try:
                 with (
                     patch.object(worker, "sessions", sessions),
-                    patch.object(worker, "_prepare_mp3", return_value=Path("unused")),
+                    patch.object(worker, "_prepare_media", side_effect=prepare_fixture),
                     patch.object(worker, "_send_audio", return_value="confirmed-file") as send,
                     patch.object(worker, "_notify_failure") as notify,
                     patch.object(worker, "finish_download", side_effect=persist) as finish,

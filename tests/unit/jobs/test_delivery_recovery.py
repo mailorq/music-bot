@@ -9,7 +9,9 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from music_bot.config import WorkerSettings
+from music_bot.media.upload import open_upload
 from music_bot.models import Provider, Track
+from tests.media_fixtures import prepare_fixture, prepared_fixture
 
 
 @pytest.fixture(autouse=True)
@@ -48,6 +50,7 @@ def test_ambiguous_send_never_notifies_failure_or_resends(
         attempts=1,
         chat_id=42,
         track_data=_track().model_dump(mode="json"),
+        media_options={},
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
@@ -58,7 +61,7 @@ def test_ambiguous_send_never_notifies_failure_or_resends(
     monkeypatch.setattr(worker, "sessions", MagicMock())
     monkeypatch.setattr(worker, "claim_download", lambda *args: job)
     monkeypatch.setattr(worker, "mark_delivery_started", marker)
-    monkeypatch.setattr(worker, "_prepare_mp3", lambda *args: tmp_path / "track.mp3")
+    monkeypatch.setattr(worker, "_prepare_media", prepare_fixture)
     monkeypatch.setattr(worker, "_send_audio", send)
     monkeypatch.setattr(worker, "fail_download", failed)
     monkeypatch.setattr(worker, "_notify_failure", notify)
@@ -76,6 +79,7 @@ def test_uncommitted_delivery_marker_prevents_network_send(monkeypatch: pytest.M
         attempts=1,
         chat_id=42,
         track_data=_track().model_dump(mode="json"),
+        media_options={},
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
@@ -85,7 +89,7 @@ def test_uncommitted_delivery_marker_prevents_network_send(monkeypatch: pytest.M
     monkeypatch.setattr(
         worker, "mark_delivery_started", MagicMock(side_effect=RuntimeError("expired"))
     )
-    monkeypatch.setattr(worker, "_prepare_mp3", lambda *args: Path("unused"))
+    monkeypatch.setattr(worker, "_prepare_media", prepare_fixture)
     monkeypatch.setattr(worker, "_send_audio", send)
     monkeypatch.setattr(worker, "fail_download", MagicMock())
     monkeypatch.setattr(worker, "_notify_failure", MagicMock())
@@ -102,6 +106,7 @@ def test_post_send_database_failure_retries_only_persistence(
         attempts=1,
         chat_id=42,
         track_data=_track().model_dump(mode="json"),
+        media_options={},
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
@@ -110,7 +115,7 @@ def test_post_send_database_failure_retries_only_persistence(
     monkeypatch.setattr(worker, "sessions", MagicMock())
     monkeypatch.setattr(worker, "claim_download", lambda *args: job)
     monkeypatch.setattr(worker, "mark_delivery_started", MagicMock())
-    monkeypatch.setattr(worker, "_prepare_mp3", lambda *args: Path("unused"))
+    monkeypatch.setattr(worker, "_prepare_media", prepare_fixture)
     monkeypatch.setattr(worker, "_send_audio", send)
     monkeypatch.setattr(worker, "finish_download", finish)
     worker.run_download(str(uuid.uuid4()))
@@ -135,5 +140,8 @@ def test_unusable_success_response_is_unknown(
     )
     path = tmp_path / "track.mp3"
     path.write_bytes(b"sample")
-    with pytest.raises(worker.DeliveryUnknownError):
-        worker._send_audio(42, _track(), path)
+    with (
+        open_upload(tmp_path, prepared_fixture(path)) as media,
+        pytest.raises(worker.DeliveryUnknownError),
+    ):
+        worker._send_audio(42, _track(), media, uuid.uuid4())

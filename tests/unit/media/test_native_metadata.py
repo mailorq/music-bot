@@ -8,7 +8,10 @@ from typing import Any
 import pytest
 
 from music_bot.media import download, matching
-from music_bot.media.download import Mp3Downloader
+from music_bot.media.contracts import AudioFormat
+from music_bot.media.download import MediaDownloader
+from music_bot.media.probe import probe_audio
+from music_bot.media.processing import MediaProcessor, ProcessingPlan
 from music_bot.models import CatalogMetadata, Provider, Track
 
 
@@ -61,7 +64,14 @@ def test_native_mp3_preserves_catalog_tags_and_discards_source_tags(
         ),
     )
     output = tmp_path / "track.mp3"
-    Mp3Downloader()._convert(source, output, track, None)
+    MediaProcessor().convert(
+        source,
+        output,
+        track,
+        probe_audio(source),
+        ProcessingPlan(AudioFormat.MP3, "transcoded", "legacy", 192),
+        None,
+    )
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format_tags", "-of", "json", str(output)],
         check=True,
@@ -156,7 +166,8 @@ def test_catalog_selection_to_native_mp3_keeps_original_album(
         duration_seconds=30,
         metadata=CatalogMetadata(artists=("Artist",), album="Catalog album"),
     )
-    output = Mp3Downloader().download(track, tmp_path)
+    prepared = MediaDownloader().download(track, tmp_path)
+    output = tmp_path / prepared.filename
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format_tags", "-of", "json", str(output)],
         check=True,
