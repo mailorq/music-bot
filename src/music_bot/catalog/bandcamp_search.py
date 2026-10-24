@@ -41,7 +41,7 @@ class _Response(_Payload):
 
 
 def search(query: str, limit: int) -> list[Track]:
-    with httpx.Client(timeout=2, follow_redirects=False) as client:
+    with httpx.Client(timeout=2, follow_redirects=False, trust_env=False) as client:
         response = client.post(
             "https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic",
             json={"search_text": query, "search_filter": "t", "full_page": False},
@@ -57,7 +57,13 @@ def search(query: str, limit: int) -> list[Track]:
             direct = parse_direct_track_url(parsed.item_url_path)
             if direct.provider is not Provider.BANDCAMP:
                 continue
-            options = {"quiet": True, "no_warnings": True, "socket_timeout": 2, "retries": 0}
+            options = {
+                "quiet": True,
+                "no_warnings": True,
+                "socket_timeout": 2,
+                "retries": 0,
+                "proxy": "",
+            }
             with YoutubeDL(options) as ydl:
                 info = ydl.extract_info(direct.clean_url, download=False)
             if not isinstance(info, dict) or info.get("extractor_key") != "Bandcamp":

@@ -143,22 +143,30 @@ class SpotifyProvider:
     name = Provider.SPOTIFY
 
     def __init__(self, client_id: str, client_secret: str) -> None:
+        import requests
         import spotipy
         from spotipy.cache_handler import MemoryCacheHandler
         from spotipy.oauth2 import SpotifyClientCredentials
 
-        credentials = SpotifyClientCredentials(
-            client_id=client_id,
-            client_secret=client_secret,
-            cache_handler=MemoryCacheHandler(),
-            requests_timeout=3,
-        )
-        self._credentials = credentials
-        self._client = spotipy.Spotify(
-            client_credentials_manager=credentials,
-            requests_timeout=3,
-            retries=0,
-        )
+        with ExitStack() as lifetime:
+            token_session = lifetime.enter_context(requests.Session())
+            api_session = lifetime.enter_context(requests.Session())
+            token_session.trust_env = api_session.trust_env = False
+            credentials = SpotifyClientCredentials(
+                client_id=client_id,
+                client_secret=client_secret,
+                cache_handler=MemoryCacheHandler(),
+                requests_timeout=3,
+                requests_session=token_session,
+            )
+            self._credentials = credentials
+            self._client = spotipy.Spotify(
+                client_credentials_manager=credentials,
+                requests_timeout=3,
+                retries=0,
+                requests_session=api_session,
+            )
+            self._lifetime = lifetime.pop_all()
 
     def search(self, query: str, limit: int) -> list[Track]:
         response: Any = self._client.search(q=query, type="track", limit=limit)
@@ -233,8 +241,7 @@ class SpotifyProvider:
         )
 
     def close(self) -> None:
-        self._client._session.close()
-        self._credentials._session.close()
+        self._lifetime.close()
 
 
 class SoundcloudProvider:
@@ -249,6 +256,8 @@ class SoundcloudProvider:
     def search(self, query: str, limit: int) -> list[Track]:
         tracks: list[Track] = []
         client = self._client_type(client_id=self._client_id)
+        client._session.trust_env = False
+        client._session.proxies = {"all": ""}
         client._session.timeout = 3
         # enforce status checks before the sdk can return an empty result on http 500
         client._session.raise_for_status = True
@@ -283,6 +292,8 @@ class SoundcloudProvider:
         if direct.provider is not self.name:
             raise ValueError("provider mismatch")
         client = self._client_type(client_id=self._client_id)
+        client._session.trust_env = False
+        client._session.proxies = {"all": ""}
         client._session.timeout = 3
         client._session.raise_for_status = True
         with closing(client._session):

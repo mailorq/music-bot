@@ -52,6 +52,7 @@ class MediaDownloader:
         source_url = selected.url if selected is not None else track.url
         source_provider = Provider.YOUTUBE if selected is not None else track.provider
         download_options: dict[str, Any] = {
+            "proxy": "",
             "format": partial(select_download_format, provider=source_provider),
             "outtmpl": str(directory / "source.%(ext)s"),
             "noplaylist": True,

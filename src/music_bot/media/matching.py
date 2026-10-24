@@ -119,6 +119,7 @@ def validate_source(track: Track, info: Any, video_id: str) -> dict[str, Any]:
 def select_source(track: Track) -> AudioSource:
     query = f"{track.artist} {track.title}"
     options = {
+        "proxy": "",
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 3,

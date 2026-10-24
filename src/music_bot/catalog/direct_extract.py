@@ -19,6 +19,7 @@ def extract(direct: DirectTrackUrl) -> Track:
     }:
         raise ValueError("invalid direct extractor request")
     options: dict[str, Any] = {
+        "proxy": "",
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,

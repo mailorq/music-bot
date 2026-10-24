@@ -18,7 +18,10 @@ def python_child(module: str) -> list[str]:
 
 
 def _child_environment() -> dict[str, str]:
-    return {**os.environ, "MUSIC_BOT_PARENT_PID": str(os.getpid())}
+    environment = {
+        key: value for key, value in os.environ.items() if not key.casefold().endswith("_proxy")
+    }
+    return {**environment, "MUSIC_BOT_PARENT_PID": str(os.getpid())}
 
 
 async def _settle[T](task: asyncio.Task[T]) -> bool:

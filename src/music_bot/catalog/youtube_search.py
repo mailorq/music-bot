@@ -18,6 +18,7 @@ class _Request(BaseModel):
 
 def search(query: str, limit: int) -> list[Track]:
     options = {
+        "proxy": "",
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 3,

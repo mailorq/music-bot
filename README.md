@@ -124,7 +124,7 @@ Application containers run as UID 10001 with read-only rootfs, dropped capabilit
 
 PostgreSQL bootstrap/migration uses `music`; bot and Celery use the separate non-superuser `music_runtime` login with job-table DML grants and a different password. Existing volumes require explicit role provisioning. Stores have no production host ports. Webhook and Grafana bindings use loopback. Redis has no persistence: rate storage uses 128 MiB/noeviction, cache uses 256 MiB/allkeys-lru.
 
-The bot does not derive identity from forwarded IP headers. Public webhook TLS and optional Telegram source-CIDR restrictions belong to the ingress deployment. URL host checks do not enforce DNS/redirect egress in third-party SDKs; strict private/link-local network denial requires a deployment firewall or proxy. Images use tags; deployments requiring reproducible supply-chain controls must pin approved digests and run image vulnerability scans; CI checks locked Python dependencies against known advisories.
+The bot does not derive identity from forwarded IP headers. Public webhook TLS and optional Telegram source-CIDR restrictions belong to the ingress deployment. HTTP clients and SDK sessions ignore environment proxy routes; owned Python children remove proxy variables before native descendants inherit their environment. URL host checks do not enforce DNS/redirect egress in third-party SDKs; strict private/link-local network denial requires a deployment firewall or proxy. Images use tags; deployments requiring reproducible supply-chain controls must pin approved digests and run image vulnerability scans; CI checks locked Python dependencies against known advisories.
 
 ## Caching and logging
 
