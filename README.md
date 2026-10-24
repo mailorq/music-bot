@@ -124,7 +124,22 @@ Application containers run as UID 10001 with read-only rootfs, dropped capabilit
 
 PostgreSQL bootstrap/migration uses `music`; bot and Celery use the separate non-superuser `music_runtime` login with job-table DML grants and a different password. Existing volumes require explicit role provisioning. Stores have no production host ports. Webhook and Grafana bindings use loopback. Redis has no persistence: rate storage uses 128 MiB/noeviction, cache uses 256 MiB/allkeys-lru.
 
-The bot does not derive identity from forwarded IP headers. Public webhook TLS and optional Telegram source-CIDR restrictions belong to the ingress deployment. HTTP clients and SDK sessions ignore environment proxy routes; owned Python children remove proxy variables before native descendants inherit their environment. URL host checks do not enforce DNS/redirect egress in third-party SDKs; strict private/link-local network denial requires a deployment firewall or proxy. Images use tags; deployments requiring reproducible supply-chain controls must pin approved digests and run image vulnerability scans; CI checks locked Python dependencies against known advisories.
+The bot does not derive identity from forwarded IP headers. Public webhook TLS and optional Telegram source-CIDR restrictions belong to the ingress deployment. HTTP clients and SDK sessions ignore environment proxy routes; owned Python children remove proxy variables before native descendants inherit their environment. URL checks do not constrain third-party SDK redirects or DNS results. Public deployments use the namespace policy below or an equivalent verified network control. Images use tags; deployments requiring reproducible supply-chain controls must pin approved digests and run image vulnerability scans; CI checks locked Python dependencies against known advisories.
+
+### Outbound network policy
+
+`compose.egress.yaml` adds fail-closed startup and namespace-local nftables rules for bot and worker on rootful Linux Docker. Base Compose alone does not enable these rules. Application UID 10001 retains zero capabilities. Each one-shot policy helper has only `NET_ADMIN`, shares the protected namespace, writes a root-owned readiness record and exits; no Docker socket or host firewall access is mounted.
+
+The output policy runs before Docker DNS DNAT. It permits Docker DNS, exact configured upstream DNS endpoints on port 53 for daemon-owned UID 0 sockets, role-specific backend IP/port pairs and public TCP 80/443. Private, loopback, link-local, shared, multicast, documentation and reserved IPv4 destinations are denied outside explicit exceptions. IPv6 permits global unicast within 2000::/3 except special ranges; transition prefixes, ULA and loopback are denied. Narrow IPv6 neighbor discovery remains available. Inbound webhook/metrics reply traffic is permitted without grandfathering outbound connections.
+
+| Role | Private TCP exceptions |
+|---|---|
+| Bot | PostgreSQL 5432; both Redis stores 6379 |
+| Worker | PostgreSQL 5432; RabbitMQ 5672 |
+
+SDK and media descendants share their owner's exceptions. This is destination filtering, not an HTTP hostname proxy: public port 80 remains available for provider/CDN requests. Backend and DNS exceptions precede optional `EGRESS_DENY_CIDRS`, which restricts additional site-specific public ranges. Configured DNS servers are trusted infrastructure; private DNS addresses are permitted only for the exact daemon-owned DNS exception.
+
+Startup verifies policy version, role, kernel boot ID and network namespace cookie before importing the application. Missing, stale or invalid readiness prevents startup. A recreated namespace requires reapplying the helper; backend IP changes require protected application recreation and rebootstrap. Unsupported kernels, rootless Docker and alternative container runtimes are outside this deployment contract. See [operations](docs/operations.md#namespace-egress) for commands and recovery.
 
 ## Caching and logging
 
@@ -154,6 +169,7 @@ A crash between the marker commit and POST can leave an unsent track unknown. Th
 |---|---|---|---|
 | Metadata/audio | Spotify and iTunes expose metadata for this integration | Search YouTube Music first, then YouTube after successful empty/rejected results; verify title, artists, version and duration before and after download | Conservative matching can reject valid recordings; metadata cannot prove audio identity |
 | Provider runtime | Synchronous SDKs can outlive caller cancellation | Persistent guarded children with strict bounded IPC | Child startup and one-call serialization limit throughput |
+| Outbound network | SDKs choose downstream destinations before metadata validation | Optional namespace output ACL and startup gate with one-shot privileged helper | Rootful Linux Docker; exact backend exceptions are shared by children and need rebootstrap after address changes |
 | Job admission | Concurrent replay and overload | Redis reservation plus PostgreSQL advisory admission lock | Durable admissions serialize at the configured 20-per-second cap |
 | Dispatch | Database and broker do not share a transaction | Job row outbox, publisher confirms and repeated due dispatch | At-least-once messages and delayed recovery |
 | Database waits | Server timeouts cannot release a client waiting on lost replies | Shared client budget and connection discard on expiry | Commit outcome can remain unknown; DNS requires a separate bound |

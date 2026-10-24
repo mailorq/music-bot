@@ -1,0 +1,92 @@
+services:
+  fixture:
+    init: true
+    image: music-bot-egress:test
+    entrypoint: [python, /loadtest/fixtures/egress.py]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 96m
+    pids_limit: 64
+    volumes:
+      - ./loadtest:/loadtest:ro
+    networks:
+      private:
+        ipv4_address: 172.31.250.2
+        ipv6_address: fd42:1025::2
+        aliases: [postgres, redis-rate, redis-cache, rabbitmq]
+      public:
+        ipv4_address: 11.254.254.2
+        ipv6_address: 2001:4860:ffff:1025::2
+      linklocal:
+        ipv4_address: 169.254.169.254
+  client:
+    init: true
+    image: music-bot:egress-test
+    command: [python, /loadtest/scenarios/egress_probe.py, hold]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 64
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    environment:
+      EGRESS_READY_FILE: /run/egress/ready.json
+      EGRESS_ROLE: ${EGRESS_TEST_ROLE:-bot}
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: /
+    dns: [172.31.250.2]
+    volumes:
+      - ./loadtest:/loadtest:ro
+      - readiness:/run/egress:ro
+    networks:
+      private:
+        ipv4_address: 172.31.250.3
+        ipv6_address: fd42:1025::3
+      public:
+        ipv4_address: 11.254.254.3
+        ipv6_address: 2001:4860:ffff:1025::3
+      linklocal:
+        ipv4_address: 169.254.169.253
+  policy:
+    image: music-bot-egress:test
+    network_mode: service:client
+    command: ["${EGRESS_TEST_ROLE:-bot}"]
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    mem_limit: 64m
+    pids_limit: 16
+    environment:
+      EGRESS_DNS_SERVERS: 172.31.250.2
+    volumes:
+      - readiness:/run/egress
+    depends_on: [client]
+
+networks:
+  private:
+    internal: true
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+        - subnet: fd42:1025::/64
+  public:
+    internal: true
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 11.254.254.0/29
+        - subnet: 2001:4860:ffff:1025::/64
+  linklocal:
+    internal: true
+    ipam:
+      config:
+        - subnet: 169.254.169.248/29
+
+volumes:
+  readiness:

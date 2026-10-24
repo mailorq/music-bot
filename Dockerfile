@@ -16,7 +16,7 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
-FROM python:3.14-slim
+FROM python:3.14-slim AS runtime
 COPY --from=deno /deno /usr/local/libexec/deno
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
@@ -40,4 +40,17 @@ COPY migrations ./migrations
 ENV PATH="/app/.venv/bin:${PATH}"
 ENV PYTHONDONTWRITEBYTECODE=1
 USER app
+ENTRYPOINT ["python", "-m", "music_bot.runtime.egress"]
 CMD ["music-bot"]
+
+FROM python:3.14-slim AS egress-policy
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nftables \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt
+COPY src/music_bot/__init__.py ./music_bot/__init__.py
+COPY src/music_bot/runtime/__init__.py src/music_bot/runtime/egress.py src/music_bot/runtime/egress_policy.py ./music_bot/runtime/
+ENV PYTHONDONTWRITEBYTECODE=1
+ENTRYPOINT ["python", "-m", "music_bot.runtime.egress_policy"]
+
+FROM runtime AS production

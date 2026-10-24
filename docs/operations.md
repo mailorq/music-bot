@@ -13,6 +13,37 @@ docker compose run --rm migrate
 
 The script creates a missing runtime login, rejects elevated role flags/memberships, revokes broad table grants and grants DML on download_jobs when present. The migration runner grants job-table access and denies migration-table writes. The script does not rotate an existing runtime password. Verify runtime access before restarting services. Keep environment files, dumps and service logs outside Git. Restrict Docker daemon access; it grants control of container credentials and volumes.
 
+## namespace egress
+
+Use rootful Linux Docker with nftables support and a kernel exposing SO_NETNS_COOKIE. Set EGRESS_DNS_PRIMARY/SECONDARY to reachable trusted upstream resolver IPs; defaults are 1.1.1.1 and 8.8.8.8. EGRESS_DENY_CIDRS optionally lists comma-separated canonical network CIDRs for site-specific public internal destinations. Backend and DNS exceptions take precedence over these additional denials.
+
+```text
+docker compose -f compose.yaml -f compose.egress.yaml up -d --build bot worker dispatcher beat bot-egress worker-egress
+docker compose -f compose.yaml -f compose.egress.yaml wait bot-egress worker-egress
+docker compose -f compose.yaml -f compose.egress.yaml logs --tail=20 bot-egress worker-egress
+```
+
+Both helpers must exit zero and report installed policy; inspect their exit codes when supervising deployment. Container running does not certify that the application has passed its startup gate. The gate exits after 120 seconds without valid readiness. Resolve policy or DNS errors before restarting admission. Do not omit the overlay, override its entrypoint, add application capabilities or replace its read-only readiness mounts.
+
+After an app namespace or backend address changes, recreate the protected apps and rerun the helpers:
+
+```text
+docker compose -f compose.yaml -f compose.egress.yaml up -d --force-recreate bot worker bot-egress worker-egress
+docker compose -f compose.yaml -f compose.egress.yaml wait bot-egress worker-egress
+```
+
+An automatic app restart can create a new namespace; stale readiness keeps it closed until the helper is rerun. There is no resident policy reconciler. Recreate helper containers together with their target apps so service network_mode refers to the current container. Network namespaces retain installed rules after helper exit; namespace destruction removes them without host firewall cleanup. Workers and their children share exact PostgreSQL/RabbitMQ exceptions; separate child-only network isolation is outside this topology.
+
+Run the isolated receiver regression without provider credentials or Internet traffic:
+
+```text
+docker build -t music-bot:egress-test .
+docker build --target egress-policy -t music-bot-egress:test .
+python loadtest/scenarios/egress_stack.py --project music-bot-egress-test
+```
+
+The fixture uses internal-only Docker bridges, including globally classified test addresses that never route to the Internet. It checks bot/worker ACLs, private/link-local/loopback receivers, IPv6, DNS changes, redirects, guarded children, Bandcamp secondary requests, readiness after namespace replacement and inbound replies. It removes its own containers, networks and readiness volume. This does not replace live provider/client acceptance or certify rootless and other runtimes.
+
 ## supervision
 
 Webhook `/health` checks both Redis clients and PostgreSQL. It does not certify provider availability or Telegram delivery. Polling has no webhook listener. Observe process exit/restart and useful work separately: a running consumer without completed tasks is not ready.

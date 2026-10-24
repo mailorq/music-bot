@@ -28,7 +28,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      COMPOSE_FILE: compose.yaml:compose.ci.yaml
+      COMPOSE_FILE: compose.yaml:compose.ci.yaml:compose.egress.yaml
+      EGRESS_POLICY_IMAGE: music-bot-egress:test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -69,6 +70,12 @@ jobs:
             rabbitmq:4-management-alpine
       - run: docker run --pull=never --rm -v "$PWD/observability/alloy.alloy:/etc/alloy/config.alloy:ro" grafana/alloy:v1.19.1 validate /etc/alloy/config.alloy
       - run: docker build --tag music-bot:ci .
+      - name: namespace egress smoke
+        timeout-minutes: 5
+        run: |
+          docker build --target egress-policy --tag music-bot-egress:test .
+          docker tag music-bot:ci music-bot:egress-test
+          uv run python loadtest/scenarios/egress_stack.py --project "$COMPOSE_PROJECT_NAME"
       - name: sdk lifetime and resource smoke
         run: >-
           docker run --rm --network none --read-only --cap-drop ALL
@@ -114,6 +121,8 @@ jobs:
           GRAFANA_ADMIN_PASSWORD: test-grafana
         run: |
           docker compose up --no-build --pull never --wait --wait-timeout 120 worker dispatcher beat redis-rate redis-cache
+          docker compose up --no-build --pull never -d worker-egress
+          docker compose wait worker-egress
           docker compose exec -T worker sh -ec 'test "$(id -u)" = 10001 && test -w /tmp && test -w /var/log/music-bot && test ! -e /var/run/docker.sock'
           docker compose exec -T dispatcher sh -ec 'test "$(id -u)" = 10001 && test -w /tmp'
           docker compose exec -T beat sh -ec 'test "$(id -u)" = 10001 && test -w /tmp'
@@ -124,7 +133,7 @@ jobs:
           docker compose exec -T worker python -c "from music_bot.jobs.worker import celery_app; replies=celery_app.control.inspect(timeout=2).ping(); assert replies and len(replies)==2"
       - name: runtime failure logs
         if: failure()
-        run: docker compose logs --no-color --tail=100 worker dispatcher beat migrate postgres rabbitmq
+        run: docker compose logs --no-color --tail=100 worker worker-egress dispatcher beat migrate postgres rabbitmq
       - name: stop compose smoke
         if: always()
         env:

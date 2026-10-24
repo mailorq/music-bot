@@ -1,0 +1,55 @@
+x-policy: &policy
+  image: ${EGRESS_POLICY_IMAGE:-music-bot-egress:local}
+  build:
+    context: .
+    target: egress-policy
+  user: "0:0"
+  cap_drop: [ALL]
+  cap_add: [NET_ADMIN]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  mem_limit: 64m
+  cpus: 0.25
+  pids_limit: 16
+  restart: "no"
+  environment:
+    EGRESS_DNS_SERVERS: ${EGRESS_DNS_PRIMARY:-1.1.1.1},${EGRESS_DNS_SECONDARY:-8.8.8.8}
+    EGRESS_DENY_CIDRS: ${EGRESS_DENY_CIDRS:-}
+
+services:
+  bot:
+    environment:
+      EGRESS_READY_FILE: /run/egress/ready.json
+      EGRESS_ROLE: bot
+    dns: ["${EGRESS_DNS_PRIMARY:-1.1.1.1}", "${EGRESS_DNS_SECONDARY:-8.8.8.8}"]
+    volumes:
+      - bot-egress:/run/egress:ro
+  worker:
+    environment:
+      EGRESS_READY_FILE: /run/egress/ready.json
+      EGRESS_ROLE: worker
+    dns: ["${EGRESS_DNS_PRIMARY:-1.1.1.1}", "${EGRESS_DNS_SECONDARY:-8.8.8.8}"]
+    volumes:
+      - worker-egress:/run/egress:ro
+  bot-egress:
+    <<: *policy
+    network_mode: service:bot
+    command: [bot]
+    volumes:
+      - bot-egress:/run/egress
+    depends_on:
+      bot:
+        condition: service_started
+  worker-egress:
+    <<: *policy
+    network_mode: service:worker
+    command: [worker]
+    volumes:
+      - worker-egress:/run/egress
+    depends_on:
+      worker:
+        condition: service_started
+
+volumes:
+  bot-egress:
+  worker-egress:

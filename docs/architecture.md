@@ -52,7 +52,11 @@ Canonical direct URLs are HTTPS single-track paths with exact hosts, no explicit
 
 The exact mobile host `m.soundcloud.com` uses the same public artist/track path rules as the canonical host and is normalized before provider lookup. Extra private path segments, sets and suffix lookalikes are rejected. Shorts paths and arbitrary Bandcamp custom domains are outside the supported URL contract.
 
-Provider libraries can resolve/follow downstream destinations outside the ingress parser. Strict denial of private, loopback and link-local egress requires a deployment network policy that preserves provider/CDN access. The configurable Telegram API origin is operator-owned; user input cannot select it. Worker HTTP disables environment proxies and redirects.
+Provider libraries can resolve/follow downstream destinations outside the ingress parser. The opt-in compose.egress.yaml installs a namespace-local inet output policy for the complete bot/worker process trees. A one-shot NET_ADMIN helper publishes root-owned readiness only after one atomic nftables transaction. The non-root application checks boot ID, namespace cookie, role and policy version before exec; app capabilities remain empty. The configurable Telegram API origin is operator-owned; user input cannot select it. Worker HTTP disables environment proxies and redirects.
+
+Output filtering runs at priority -150, after conntrack and before Docker DNS DNAT. Reply-direction established packets preserve webhook/metrics responses; original-direction packets always pass destination checks. Docker DNS is permitted at 127.0.0.11:53, and daemon UID 0 may forward only to configured upstream DNS endpoints on TCP/UDP 53. Exact backend exceptions are resolved at bootstrap: bot PostgreSQL/Redis and worker PostgreSQL/RabbitMQ. IPv4 special ranges and non-global/transition IPv6 destinations are denied; remaining public TCP 80/443 and narrow IPv6 neighbor discovery are permitted. Media children retain their worker's exact backend exceptions. Public TCP does not enforce remote hostname or TLS.
+
+The base Compose topology has no strict outbound policy. The overlay supports rootful Linux Docker with nftables and SO_NETNS_COOKIE. Namespace recreation invalidates readiness; changed backend addresses require application recreation and helper rerun. Policy helpers exit after bootstrap; no resident reconciler updates backend snapshots. The configured DNS endpoints and deployment-specific public internal ranges remain operator inputs.
 
 ## failure policy
 
