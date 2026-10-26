@@ -163,6 +163,8 @@ A worker claims a 720-second lease, prepares media and validates an 8 KiB sideca
 
 A crash between the marker commit and POST can leave an unsent track unknown. The bot reports an unknown delivery outcome without prompting an automatic retry. A 5xx retry can still duplicate an external side effect. Telegram has no shared idempotency key, so exactly-once delivery is not guaranteed. Reconciliation and recovery procedures are in [operations.md](docs/operations.md).
 
+Messages merged into an active direct download retain their own request keys in PostgreSQL. Replaying those messages returns the original job's state after completion as well. These aliases share the job's seven-day retention; a new message can request a completed track again.
+
 ## Architecture decisions
 
 | Where | Problem | Solution | Trade-off |
@@ -250,7 +252,7 @@ Offline SDK smoke checks run `loadtest/scenarios/sdk_runtime.py` and `loadtest/s
 
 Live checks are opt-in: `uv run python loadtest/live_sources.py --output tmp/live-sources.json`. The script checks URL forms and direct metadata. `--catalog-search` exercises each configured catalog and the YouTube fallback adapter. Spotify and SoundCloud credentials come from the normal environment or `.env`; missing credentials are skipped and do not certify an integration.
 
-`--download-providers bandcamp youtube_music itunes` prepares public samples through the production downloader and verifies MP3 codec, duration, title/artist tags and temporary-directory cleanup. The report records whether artwork is embedded. ffmpeg and ffprobe are required; the production image includes both. `--download-bandcamp` selects only the Bandcamp sample. These checks make real external requests and do not send files to a real Telegram user.
+`--download-providers bandcamp youtube_music itunes spotify` prepares every resolved canonical sample for the selected providers through the guarded production media process. Automatic format selection is the default; `--legacy-mp3` selects the legacy profile and `--flac-enabled` permits FLAC in automatic mode. The report compares the prepared manifest with the actual codec, duration, sample rate, channels, lossless bit depth and catalog tags, records embedded artwork and checks temporary-directory cleanup. ffmpeg and ffprobe are required; the production image includes both. `--download-bandcamp` selects only the Bandcamp sample. These checks make real external requests and do not send files to a real Telegram user. `--require-complete` exits unsuccessfully on any skipped or failed check; a successful optional run with skips does not establish complete provider coverage.
 
 ## Load testing
 

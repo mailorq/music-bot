@@ -28,9 +28,9 @@ from music_bot.catalog.url_parser import (
 )
 from music_bot.catalog.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
 from music_bot.config import Settings
-from music_bot.media.contracts import MediaRequest
-from music_bot.media.download import valid_mp3_duration
+from music_bot.media.contracts import MediaOptions, MediaRequest, OutputMode, read_prepared
 from music_bot.models import Provider, Track
+from music_bot.runtime.processes import _child_environment, run_python_sync
 
 _DIRECT_GROUPS = (
     (
@@ -108,7 +108,7 @@ _REJECTED = (
 type Result = dict[str, str | int | bool | None]
 
 
-async def check_sources() -> tuple[list[Result], dict[Provider, Track]]:
+async def check_sources() -> tuple[list[Result], dict[str, Track]]:
     results: list[Result] = []
     for url in _REJECTED:
         try:
@@ -128,7 +128,7 @@ async def check_sources() -> tuple[list[Result], dict[Provider, Track]]:
         SDKProvider(Provider.SOUNDCLOUD, soundcloud_id) if soundcloud_id else None,
     )
     targets = {}
-    tracks: dict[Provider, Track] = {}
+    tracks: dict[str, Track] = {}
     try:
         for provider, identifier, urls in _DIRECT_GROUPS:
             for url in urls:
@@ -190,7 +190,7 @@ async def check_sources() -> tuple[list[Result], dict[Provider, Track]]:
                     duration_seconds=track.duration_seconds,
                     artwork=track.artwork_url is not None,
                 )
-                tracks.setdefault(track.provider, track)
+                tracks[track.url] = track
             except Exception as error:
                 result.update(status="failed", error=type(error).__name__)
             result["elapsed_ms"] = round((time.monotonic() - started) * 1000)
@@ -201,45 +201,71 @@ async def check_sources() -> tuple[list[Result], dict[Provider, Track]]:
     return results, tracks
 
 
-def check_audio(track: Track) -> Result:
-    result: Result = {"phase": "mp3", "url": track.url}
+def check_audio(track: Track, options: MediaOptions | None = None) -> Result:
+    options = options or MediaOptions(mode=OutputMode.AUTO, policy_version=1)
+    result: Result = {"phase": "media", "url": track.url, "provider": track.provider.value}
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         return {**result, "status": "skipped", "reason": "missing ffmpeg or ffprobe"}
     started = time.monotonic()
+    temporary_path: Path | None = None
     try:
         with TemporaryDirectory(prefix="music-bot-live-") as directory:
-            subprocess.run(
-                [sys.executable, "-m", "music_bot.media.job", directory],
-                input=MediaRequest(track=track).model_dump_json().encode(),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=True,
+            temporary_path = Path(directory)
+            run_python_sync(
+                "music_bot.media.job",
+                MediaRequest(track=track, options=options).model_dump_json().encode(),
                 timeout=450,
+                arguments=(directory,),
             )
-            result.update(status="passed", bytes=(Path(directory) / "track.mp3").stat().st_size)
+            prepared = read_prepared(Path(directory))
+            if prepared.mode is not options.mode or (
+                prepared.format.value == "flac" and not options.flac_enabled
+            ):
+                raise ValueError("unexpected media profile")
+            result.update(
+                bytes=prepared.size_bytes,
+                format=prepared.format.value,
+                processing=prepared.processing,
+                reason=prepared.reason,
+            )
             probe = subprocess.run(
                 [
                     "ffprobe",
                     "-v",
                     "error",
+                    "-protocol_whitelist",
+                    "file,pipe",
                     "-show_entries",
-                    "stream=codec_type,codec_name,sample_rate:stream_disposition=attached_pic:format=duration:format_tags",
+                    "stream=codec_type,codec_name,sample_rate,channels,bits_per_raw_sample,bits_per_sample:stream_disposition=attached_pic:format=duration:format_tags",
                     "-of",
                     "json",
-                    str(Path(directory) / "track.mp3"),
+                    str(Path(directory) / prepared.filename),
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 check=True,
                 timeout=15,
+                env=_child_environment(),
             )
             media = json.loads(probe.stdout)
             audio = [s for s in media.get("streams", []) if s.get("codec_type") == "audio"]
             duration = float(media.get("format", {}).get("duration", 0))
+            margin = 2 * {"mp3": 1152, "aac": 1024}.get(prepared.codec, 0) / prepared.sample_rate
             if (
                 len(audio) != 1
-                or audio[0].get("codec_name") != "mp3"
-                or not valid_mp3_duration(duration, int(audio[0].get("sample_rate", 0)))
+                or audio[0].get("codec_name") != prepared.codec
+                or not 30 <= duration <= 1200 + margin
+                or abs(duration - prepared.duration_seconds) > 0.3
+                or abs(duration - track.duration_seconds) > max(5, track.duration_seconds * 0.02)
+                or int(audio[0].get("sample_rate", 0)) != prepared.sample_rate
+                or int(audio[0].get("channels", 0)) != prepared.channels
+                or (
+                    prepared.bit_depth is not None
+                    and int(
+                        audio[0].get("bits_per_raw_sample", 0) or audio[0].get("bits_per_sample", 0)
+                    )
+                    != prepared.bit_depth
+                )
             ):
                 raise ValueError("unexpected audio format or duration")
             result["duration_seconds"] = round(duration)
@@ -249,6 +275,7 @@ def check_audio(track: Track) -> Result:
                 for stream in media.get("streams", [])
             )
             tags = media.get("format", {}).get("tags", {})
+            tags = {key.casefold(): value for key, value in tags.items()}
             result["title_tag"] = tags.get("title") == track.title
             credits = track.metadata.artists if track.metadata else ()
             result["artist_tag"] = tags.get("artist") == (
@@ -267,10 +294,15 @@ def check_audio(track: Track) -> Result:
                 folded_tags.get(key) == value for key, value in expected.items()
             )
             if not result["title_tag"] or not result["artist_tag"] or not result["catalog_tags"]:
-                result.update(status="failed", error="unexpected mp3 tags")
-        result["temporary_directory_removed"] = not Path(directory).exists()
+                raise ValueError("unexpected media tags")
+            result["status"] = "passed"
     except Exception as error:
         result.update(status="failed", error=type(error).__name__)
+        if isinstance(error, subprocess.CalledProcessError):
+            result["exit_code"] = error.returncode
+    finally:
+        if temporary_path is not None:
+            result["temporary_directory_removed"] = not temporary_path.exists()
     result["elapsed_ms"] = round((time.monotonic() - started) * 1000)
     return result
 
@@ -314,7 +346,14 @@ async def check_catalogs() -> list[Result]:
             tracks = await provider.asearch(query, 3)
             result.update(status="passed" if tracks else "failed", count=len(tracks))
             if tracks:
-                result.update(title=tracks[0].title, artist=tracks[0].artist)
+                result.update(
+                    title=tracks[0].title,
+                    artist=tracks[0].artist,
+                    provider_id=tracks[0].provider_id,
+                    url=tracks[0].url,
+                    duration_seconds=tracks[0].duration_seconds,
+                    direct=tracks[0].direct,
+                )
         except Exception as error:
             result.update(status="failed", error=type(error).__name__)
         finally:
@@ -331,10 +370,13 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path("tmp/live-sources.json"))
     parser.add_argument("--download-bandcamp", action="store_true")
     parser.add_argument("--catalog-search", action="store_true")
+    parser.add_argument("--legacy-mp3", action="store_true")
+    parser.add_argument("--flac-enabled", action="store_true")
+    parser.add_argument("--require-complete", action="store_true")
     parser.add_argument(
         "--download-providers",
         nargs="*",
-        choices=["youtube_music", "youtube", "itunes", "bandcamp"],
+        choices=[provider.value for provider in Provider],
         default=[],
     )
     args = parser.parse_args()
@@ -342,17 +384,24 @@ def main() -> None:
     if args.catalog_search:
         results.extend(asyncio.run(check_catalogs()))
     downloads = set(args.download_providers) | ({"bandcamp"} if args.download_bandcamp else set())
+    options = (
+        MediaOptions()
+        if args.legacy_mp3
+        else MediaOptions(mode=OutputMode.AUTO, policy_version=1, flac_enabled=args.flac_enabled)
+    )
     for provider in sorted(downloads):
-        results.append(
-            check_audio(tracks[Provider(provider)])
-            if Provider(provider) in tracks
-            else {
-                "phase": "mp3",
-                "status": "skipped",
-                "provider": provider,
-                "reason": "missing metadata",
-            }
-        )
+        selected = [track for track in tracks.values() if track.provider is Provider(provider)]
+        if selected:
+            results.extend(check_audio(track, options) for track in selected)
+        else:
+            results.append(
+                {
+                    "phase": "media",
+                    "status": "skipped",
+                    "provider": provider,
+                    "reason": "missing metadata",
+                }
+            )
     summary = {
         status: sum(row["status"] == status for row in results)
         for status in ("passed", "failed", "skipped")
@@ -376,7 +425,7 @@ def main() -> None:
         encoding="utf-8",
     )
     print(json.dumps(summary))
-    if summary["failed"]:
+    if summary["failed"] or (args.require_complete and summary["skipped"]):
         raise SystemExit(1)
 
 
