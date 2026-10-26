@@ -7,6 +7,7 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     DateTime,
+    ForeignKey,
     Index,
     Integer,
     String,
@@ -28,6 +29,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from sqlalchemy.pool import ConnectionPoolEntry
+from sqlalchemy.sql.elements import ColumnElement
 
 from music_bot.config import DOWNLOAD_TASK_TIME_LIMIT_SECONDS
 from music_bot.media.contracts import LEGACY_OPTIONS, MediaOptions, OutputMode, PreparedMedia
@@ -89,6 +91,27 @@ class DownloadJob(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class DownloadRequestAlias(Base):
+    __tablename__ = "download_request_aliases"
+
+    request_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("download_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+
+def _request_job_id(request_key: str) -> ColumnElement[uuid.UUID]:
+    return func.coalesce(
+        select(DownloadJob.id)
+        .where(DownloadJob.request_key == request_key)
+        .correlate(None)
+        .scalar_subquery(),
+        select(DownloadRequestAlias.job_id)
+        .where(DownloadRequestAlias.request_key == request_key)
+        .scalar_subquery(),
+    )
+
+
 class _TerminableConnection(Protocol):
     def terminate(self) -> None: ...
 
@@ -148,10 +171,12 @@ async def enqueue_download(
         .returning(DownloadJob.id)
     )
     async with sessions.begin() as session:
+        total: int | None = 0
+        user_total: int | None = 0
         try:
             await session.execute(text("select pg_advisory_xact_lock(739125091)"))
             existing = await session.scalar(
-                select(DownloadJob).where(DownloadJob.request_key == request_key)
+                select(DownloadJob).where(DownloadJob.id == _request_job_id(request_key))
             )
             if existing is not None:
                 status = (
@@ -162,6 +187,7 @@ async def enqueue_download(
                 )
                 return EnqueuedDownload(existing.id, status, False)
             active = DownloadJob.status.in_(("pending", "processing"))
+            duplicate = None
             if dedupe_active_track:
                 duplicate = await session.scalar(
                     select(DownloadJob).where(
@@ -173,18 +199,23 @@ async def enqueue_download(
                         == media_options.model_dump(mode="json", exclude_defaults=True),
                     )
                 )
-                if duplicate is not None:
-                    return EnqueuedDownload(duplicate.id, duplicate.status, False)
-            total = await session.scalar(
-                select(func.count()).select_from(DownloadJob).where(active)
-            )
-            user_total = await session.scalar(
-                select(func.count())
-                .select_from(DownloadJob)
-                .where(active, DownloadJob.user_id == user_id)
-            )
+            if duplicate is None:
+                total = await session.scalar(
+                    select(func.count()).select_from(DownloadJob).where(active)
+                )
+                user_total = await session.scalar(
+                    select(func.count())
+                    .select_from(DownloadJob)
+                    .where(active, DownloadJob.user_id == user_id)
+                )
         except SQLAlchemyError as error:
             raise DownloadAdmissionNotStarted from error
+        if duplicate is not None:
+            # alias insertion and commit have the same uncertain-outcome boundary as a new job
+            await session.execute(
+                insert(DownloadRequestAlias).values(request_key=request_key, job_id=duplicate.id)
+            )
+            return EnqueuedDownload(duplicate.id, duplicate.status, False)
         if (total or 0) >= _MAX_ACTIVE_DOWNLOADS or (user_total or 0) >= _MAX_USER_ACTIVE_DOWNLOADS:
             raise DownloadQueueFull("download queue is full")
         inserted = await session.scalar(statement)
@@ -391,5 +422,5 @@ async def get_download_status(
                     ),
                     else_=DownloadJob.status,
                 )
-            ).where(DownloadJob.request_key == request_key)
+            ).where(DownloadJob.id == _request_job_id(request_key))
         )

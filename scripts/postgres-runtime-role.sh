@@ -22,4 +22,7 @@ revoke all on all tables in schema public from music_runtime;
 select 'grant select, insert, update, delete on public.download_jobs to music_runtime'
 where to_regclass('public.download_jobs') is not null
 \gexec
+select 'grant select, insert on public.download_request_aliases to music_runtime'
+where to_regclass('public.download_request_aliases') is not null
+\gexec
 SQL

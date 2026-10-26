@@ -16,6 +16,8 @@ Track snapshots retain optional original-platform metadata through Redis, SDK IP
 
 A transaction-scoped advisory lock serializes admission, deduplicates request keys and active direct tracks within the same media policy, and checks the 20-global / 2-user active budget. Redis quota reservation precedes admission; ambiguous commits retain the token. Search cache does not depend on PostgreSQL.
 
+`download_request_aliases` binds each active-track duplicate's request key to its existing job within the admission transaction. Status lookup resolves original keys and aliases through indexed lookups, including terminal and unknown-delivery results. A new message can request a completed track again; replaying an already admitted duplicate cannot create another job. Aliases have an indexed cascading foreign key and expire when their job is deleted after seven days.
+
 The row is the transactional outbox. Dispatcher selects due rows with `FOR UPDATE SKIP LOCKED`, commits a 120-second deadline and publishes persistent JSON task messages with confirmation. Publication failure re-arms in five seconds. Message expiration is 125 seconds. A broker loss does not remove committed rows; retry delay bounds recovery time rather than guaranteeing uninterrupted availability.
 
 Each publication owns a connection under a five-second POSIX main-thread deadline covering setup, declaration and confirmation. Synchronous broker retries are disabled. Abortive collection closes invalid publisher connections. Beat bounds each tick and rebuilds the scheduling heap after timeout. Runtime and integration checks target Linux.

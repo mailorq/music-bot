@@ -35,6 +35,8 @@ def run_migrations_online() -> None:
                     "if to_regclass('public.download_jobs') is not null then "
                     "grant select, insert, update, delete "
                     "on public.download_jobs to music_runtime; "
+                    "end if; if to_regclass('public.download_request_aliases') is not null then "
+                    "grant select, insert on public.download_request_aliases to music_runtime; "
                     "end if; if to_regclass('public.alembic_version') is not null then "
                     "revoke all on public.alembic_version from music_runtime; "
                     "end if; end if; end $$"

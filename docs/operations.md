@@ -11,7 +11,7 @@ docker compose exec -T postgres sh /docker-entrypoint-initdb.d/10-runtime-role.s
 docker compose run --rm migrate
 ```
 
-The script creates a missing runtime login, rejects elevated role flags/memberships, revokes broad table grants and grants DML on download_jobs when present. The migration runner grants job-table access and denies migration-table writes. The script does not rotate an existing runtime password. Verify runtime access before restarting services. Keep environment files, dumps and service logs outside Git. Restrict Docker daemon access; it grants control of container credentials and volumes.
+The script creates a missing runtime login, rejects elevated role flags/memberships, revokes broad table grants and grants DML on download_jobs plus SELECT/INSERT on download_request_aliases when present. The migration runner grants these same privileges and denies migration-table writes. The script does not rotate an existing runtime password. Verify runtime access before restarting services. Keep environment files, dumps and service logs outside Git. Restrict Docker daemon access; it grants control of container credentials and volumes.
 
 ## namespace egress
 
@@ -97,6 +97,8 @@ Delete only the named disposable restore database created for the drill. Restori
 ## migrations and rollback
 
 Take a verified backup and stop job processing before schema maintenance. Apply `alembic upgrade head` using the bootstrap/migration credential. Runtime roles cannot change schema. Prefer a forward correction when active data depends on a new field.
+
+Request-alias support requires the alias table before starting updated ingress. Stop old ingress during deployment; mixed ingress versions do not share alias lookup behavior. Keep aliases while their jobs remain within retention. Dropping the alias table loses duplicate-message identities, so downgrade requires a deliberate decision to discard that replay protection.
 
 The media-profile migration requires updated download workers before automatic-mode ingress. Stop admission, drain or replace old workers, apply the migration and start compatible consumers before enabling ingress. Existing empty media options remain legacy MP3 192.
 
