@@ -11,6 +11,7 @@ import pytest
 from amqp import Channel, Message
 from celery.beat import PersistentScheduler
 from celery.schedules import schedule
+from kombu.exceptions import OperationalError
 
 from music_bot.jobs.publication import BoundedScheduler, publication_deadline, publisher_connection
 from music_bot.jobs.queue import create_celery
@@ -110,3 +111,56 @@ def test_scheduler_restores_due_entry_after_interrupted_publication(
     assert scheduler.tick() == 0
     publish.assert_called_once()
     assert len(scheduler._heap) == 1
+
+
+def test_scheduler_rebuilds_producer_after_publish_disconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = BoundedScheduler(app=create_celery("memory://"), lazy=True)
+    scheduler._store = {"entries": {}}
+    scheduler._last_sync = time.monotonic()
+    scheduler.update_from_dict(
+        {
+            "dispatch": {
+                "task": "music_bot.dispatch_downloads",
+                "schedule": schedule(0),
+            }
+        }
+    )
+    connection = MagicMock()
+    scheduler.__dict__["connection"] = connection
+    scheduler.__dict__["producer"] = MagicMock()
+    send = MagicMock(side_effect=[OperationalError("connection closed"), None])
+    monkeypatch.setattr(scheduler, "send_task", send)
+    assert scheduler.tick() == 1
+    connection.collect.assert_called_once()
+    assert "producer" not in scheduler.__dict__ and "connection" not in scheduler.__dict__
+    assert scheduler._heap is None
+    assert scheduler.tick() == 0
+    assert "producer" in scheduler.__dict__ and "connection" in scheduler.__dict__
+    assert send.call_count == 2 and len(scheduler._heap) == 1
+
+
+def test_scheduler_recovers_from_producer_connection_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = BoundedScheduler(app=create_celery("memory://"), lazy=True)
+    scheduler._store = {"entries": {}}
+    scheduler._last_sync = time.monotonic()
+    scheduler.update_from_dict(
+        {
+            "dispatch": {
+                "task": "music_bot.dispatch_downloads",
+                "schedule": schedule(0),
+            }
+        }
+    )
+    connection = MagicMock()
+    scheduler.__dict__["connection"] = connection
+    monkeypatch.setattr(
+        scheduler, "_ensure_connected", MagicMock(side_effect=OperationalError("dns"))
+    )
+    assert scheduler.tick() == 1
+    connection.collect.assert_called_once()
+    assert "producer" not in scheduler.__dict__ and "connection" not in scheduler.__dict__
+    assert scheduler._heap is None

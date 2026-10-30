@@ -7,8 +7,9 @@ from types import FrameType
 from typing import cast
 
 from celery import Celery
-from celery.beat import PersistentScheduler
-from kombu import Connection
+from celery.beat import PersistentScheduler, ScheduleEntry, SchedulingError
+from kombu import Connection, Producer
+from kombu.exceptions import OperationalError
 
 logger = logging.getLogger(__name__)
 PUBLICATION_TIMEOUT_SECONDS = 5
@@ -58,13 +59,19 @@ def publisher_connection(app: Celery) -> Iterator[Connection]:
 
 
 class BoundedScheduler(PersistentScheduler):  # type: ignore[misc]
+    def apply_entry(self, entry: ScheduleEntry, producer: Producer | None = None) -> None:
+        logger.info("sending scheduled task", extra={"task_name": entry.task})
+        self.apply_async(entry, producer=producer, advance=False)
+
     def tick(self) -> float:
         try:
             with publication_deadline():
                 return cast(float, super().tick())
-        except TimeoutError:
-            self.connection.collect()
+        except (OSError, OperationalError, SchedulingError) as error:
             self.__dict__.pop("producer", None)
             self._heap = None
-            logger.warning("broker scheduling timed out")
+            connection = self.__dict__.pop("connection", None)
+            if connection is not None:
+                connection.collect()
+            logger.warning("broker scheduling failed", extra={"error_type": type(error).__name__})
             return 1.0
