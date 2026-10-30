@@ -260,6 +260,13 @@ jobs:
         run: |
           docker compose --profile loadtest --profile delivery up --no-build --pull never --wait --wait-timeout 120 -d worker telegram-stub
           docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/scenarios/delivery_smoke.py
+      - name: verify scheduler recovery after broker recreation
+        timeout-minutes: 4
+        run: |
+          docker compose --profile loadtest --profile delivery up --no-build --pull never --wait --wait-timeout 90 -d dispatcher beat
+          docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/scenarios/scheduler_recovery.py
+          docker compose --profile loadtest up --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 90 rabbitmq
+          docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/scenarios/scheduler_recovery.py
       - if: failure()
         run: |
           docker compose --profile loadtest --profile delivery logs --no-color --tail=100 bot worker telegram-stub dispatcher beat rabbitmq

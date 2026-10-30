@@ -52,6 +52,7 @@ services:
       - ./loadtest/fixtures/barriers.py:/loadtest/fixtures/barriers.py:ro
       - ./loadtest/scenarios/delivery_smoke.py:/loadtest/scenarios/delivery_smoke.py:ro
       - ./loadtest/scenarios/recovery_smoke.py:/loadtest/scenarios/recovery_smoke.py:ro
+      - ./loadtest/scenarios/scheduler_recovery.py:/loadtest/scenarios/scheduler_recovery.py:ro
     networks: !override [backend, loadtest]
     depends_on:
       telegram-stub:
