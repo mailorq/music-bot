@@ -265,8 +265,13 @@ jobs:
         run: |
           docker compose --profile loadtest --profile delivery up --no-build --pull never --wait --wait-timeout 90 -d dispatcher beat
           docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/scenarios/scheduler_recovery.py
+          beat=$(docker compose --profile loadtest --profile delivery ps -q beat)
+          before=$(docker inspect --format '{{.State.StartedAt}}/{{.RestartCount}}' "$beat")
           docker compose --profile loadtest up --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 90 rabbitmq
-          docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/scenarios/scheduler_recovery.py
+          # six serial jobs exhaust four queued and one unacked control message
+          docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/scenarios/scheduler_recovery.py --count 6
+          after=$(docker inspect --format '{{.State.StartedAt}}/{{.RestartCount}}' "$beat")
+          test "$before" = "$after"
       - if: failure()
         run: |
           docker compose --profile loadtest --profile delivery logs --no-color --tail=100 bot worker telegram-stub dispatcher beat rabbitmq
