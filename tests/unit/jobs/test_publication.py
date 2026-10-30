@@ -3,6 +3,7 @@ import socket
 import struct
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from unittest.mock import MagicMock
@@ -113,16 +114,19 @@ def test_scheduler_restores_due_entry_after_interrupted_publication(
     assert len(scheduler._heap) == 1
 
 
+@pytest.mark.parametrize("registered", [False, True])
 def test_scheduler_rebuilds_producer_after_publish_disconnect(
     monkeypatch: pytest.MonkeyPatch,
+    registered: bool,
 ) -> None:
     scheduler = BoundedScheduler(app=create_celery("memory://"), lazy=True)
+    task_name = f"fixture.scheduler_probe.{uuid.uuid4().hex}"
     scheduler._store = {"entries": {}}
     scheduler._last_sync = time.monotonic()
     scheduler.update_from_dict(
         {
             "dispatch": {
-                "task": "music_bot.dispatch_downloads",
+                "task": task_name,
                 "schedule": schedule(0),
             }
         }
@@ -131,7 +135,15 @@ def test_scheduler_rebuilds_producer_after_publish_disconnect(
     scheduler.__dict__["connection"] = connection
     scheduler.__dict__["producer"] = MagicMock()
     send = MagicMock(side_effect=[OperationalError("connection closed"), None])
-    monkeypatch.setattr(scheduler, "send_task", send)
+    if registered:
+
+        def scheduled_probe() -> None:
+            return None
+
+        task = scheduler.app.task(name=task_name)(scheduled_probe)
+        monkeypatch.setattr(task, "apply_async", send)
+    else:
+        monkeypatch.setattr(scheduler, "send_task", send)
     assert scheduler.tick() == 1
     connection.collect.assert_called_once()
     assert "producer" not in scheduler.__dict__ and "connection" not in scheduler.__dict__
