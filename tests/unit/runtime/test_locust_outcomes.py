@@ -80,3 +80,19 @@ def test_rejected_webhook_does_not_poll_telegram(scenario: str) -> None:
         client=SimpleNamespace(get=forbidden),
     )
     getattr(BotUser, scenario)(user)
+
+
+@pytest.mark.parametrize(
+    "elapsed,expected",
+    [(0, (10, 2)), (299, (10, 2)), (300, (30, 5)), (1499, (30, 5)), (1500, None)],
+)
+def test_soak_shape_has_bounded_phases(
+    monkeypatch: pytest.MonkeyPatch, elapsed: int, expected: object
+) -> None:
+    from loadtest.soak import SteadyAndSoak
+
+    monkeypatch.delenv("LOAD_STEADY_SECONDS", raising=False)
+    monkeypatch.delenv("LOAD_SOAK_SECONDS", raising=False)
+    shape = SteadyAndSoak()
+    monkeypatch.setattr(shape, "get_run_time", lambda: elapsed)
+    assert shape.tick() == expected

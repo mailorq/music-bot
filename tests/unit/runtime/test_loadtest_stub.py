@@ -1,8 +1,11 @@
 import json
 
+import pytest
+
 from loadtest.fixtures.harness import SyntheticProvider
 from loadtest.fixtures.telegram_stub import latest, latest_text, record_callbacks, take_callback
 from loadtest.ids import next_id
+from music_bot.media.processing import NoSizeReduction
 from music_bot.models import Provider
 
 
@@ -57,3 +60,45 @@ def test_load_ids_fit_telegram_integer_and_do_not_repeat() -> None:
     identifiers = {next_id() for _ in range(1000)}
     assert len(identifiers) == 1000
     assert all(0 < identifier < (1 << 63) for identifier in identifiers)
+
+
+def test_stub_bounds_unconsumed_callbacks_and_retains_recent_chat() -> None:
+    latest.clear()
+    latest_text.clear()
+    try:
+        for user_id in range(10000):
+            record_callbacks(
+                user_id,
+                json.dumps(
+                    {
+                        "inline_keyboard": [
+                            [
+                                {
+                                    "text": "Smaller file",
+                                    "callback_data": f"compact:{user_id:032x}",
+                                }
+                            ]
+                        ]
+                    }
+                ),
+                "fixture",
+            )
+        assert len(latest) == len(latest_text) == 4096
+        assert take_callback(0, "compact") is None
+        assert take_callback(9999, "compact") == f"compact:{9999:032x}"
+        assert 9999 not in latest_text
+    finally:
+        latest.clear()
+        latest_text.clear()
+
+
+def test_fixture_preserves_compact_no_reduction_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from loadtest.fixtures import media_job
+
+    def no_reduction() -> None:
+        raise NoSizeReduction("source already compact")
+
+    monkeypatch.setattr(media_job.job, "run", no_reduction)
+    with pytest.raises(SystemExit) as result:
+        media_job.run()
+    assert result.value.code == 4

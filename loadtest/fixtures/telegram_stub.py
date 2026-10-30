@@ -6,12 +6,14 @@ from typing import Literal
 from aiohttp import BodyPartReader, web
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-latest: dict[int, dict[str, str]] = {}
+latest: OrderedDict[int, dict[str, str]] = OrderedDict()
 latest_text: dict[int, str] = {}
 last_reply: OrderedDict[int, str] = OrderedDict()
 calls: Counter[str] = Counter()
 audio_by_chat: OrderedDict[int, int] = OrderedDict()
 audio_bytes = 0
+accepted_audio_total = 0
+accepted_formats: Counter[str] = Counter()
 
 
 class AudioControl(BaseModel):
@@ -24,17 +26,19 @@ audio_control = AudioControl(mode="success", remaining=0)
 
 
 async def send_audio(request: web.Request) -> web.Response:
-    global audio_bytes
+    global audio_bytes, accepted_audio_total
     reader = await request.multipart()
     chat_id: int | None = None
     received = 0
     files = 0
     markup = ""
+    part_format = ""
     formats = {"track.mp3": "audio/mpeg", "track.m4a": "audio/mp4", "track.flac": "audio/flac"}
     while part := await reader.next():
         if not isinstance(part, BodyPartReader):
             raise web.HTTPBadRequest()
         if part.name == "audio":
+            part_format = part.filename or ""
             if formats.get(part.filename or "") != part.headers.get("Content-Type"):
                 raise web.HTTPBadRequest()
             files += 1
@@ -84,6 +88,8 @@ async def send_audio(request: web.Request) -> web.Response:
     if mode == "rejected":
         return web.json_response({"ok": False}, status=403)
     audio_by_chat[chat_id] = audio_by_chat.get(chat_id, 0) + 1
+    accepted_audio_total += 1
+    accepted_formats[part_format] += 1
     if len(audio_by_chat) > 4096:
         audio_by_chat.popitem(last=False)
     if mode == "malformed":
@@ -122,6 +128,10 @@ def record_callbacks(chat_id: int, markup: str, message_text: str = "") -> None:
             if action in {"view", "download", "auto", "compact"}:
                 latest.setdefault(chat_id, {})["download" if action == "auto" else action] = data
                 latest_text[chat_id] = message_text
+                latest.move_to_end(chat_id)
+                if len(latest) > 4096:
+                    oldest, _ = latest.popitem(last=False)
+                    latest_text.pop(oldest, None)
 
 
 def take_callback(user_id: int, action: str) -> str | None:
@@ -184,7 +194,15 @@ async def health(_: web.Request) -> web.Response:
 
 async def stats(_: web.Request) -> web.Response:
     return web.json_response(
-        {"calls": dict(calls), "audio_by_chat": dict(audio_by_chat), "audio_bytes": audio_bytes}
+        {
+            "calls": dict(calls),
+            "audio_by_chat": dict(audio_by_chat),
+            "audio_bytes": audio_bytes,
+            "accepted_audio_total": accepted_audio_total,
+            "accepted_formats": dict(accepted_formats),
+            "retained_callbacks": len(latest),
+            "retained_replies": len(last_reply),
+        }
     )
 
 

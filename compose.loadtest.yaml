@@ -45,8 +45,10 @@ services:
       TELEGRAM_API_BASE_URL: http://telegram-stub:8081
       LOAD_PREPARE_DELAY_SECONDS: ${LOAD_PREPARE_DELAY_SECONDS:-0}
       LOAD_SEND_DELAY_SECONDS: ${LOAD_SEND_DELAY_SECONDS:-0}
+      PYTHONPATH: /
     volumes:
       - ./loadtest/fixtures/delivery_worker.py:/loadtest/fixtures/delivery_worker.py:ro
+      - ./loadtest/fixtures/media_job.py:/loadtest/fixtures/media_job.py:ro
       - ./loadtest/scenarios/delivery_smoke.py:/loadtest/scenarios/delivery_smoke.py:ro
       - ./loadtest/scenarios/recovery_smoke.py:/loadtest/scenarios/recovery_smoke.py:ro
     networks: !override [backend, loadtest]

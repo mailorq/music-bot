@@ -3,6 +3,8 @@ import hashlib
 from typing import cast
 
 from aiogram.client.telegram import TelegramAPIServer
+from prometheus_client import Gauge
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from music_bot.bot.main import MusicBot
 from music_bot.catalog.direct import DirectResolver
@@ -82,6 +84,15 @@ def run() -> None:
     configure_logging(settings.bot_token.get_secret_value())
     start_metrics(settings.metrics_port)
     app = MusicBot(settings)
+    Gauge("loadtest_db_checked_out", "ingress database connections checked out").set_function(
+        cast(AsyncAdaptedQueuePool, app.engine.pool).checkedout
+    )
+    Gauge("loadtest_redis_in_use", "ingress rate redis connections in use").set_function(
+        lambda: len(app.redis.connection_pool._in_use_connections)
+    )
+    Gauge("loadtest_cache_in_use", "ingress cache connections in use").set_function(
+        lambda: len(app.cache_redis.connection_pool._in_use_connections)
+    )
     app.bot.session.api = TelegramAPIServer.from_base("http://telegram-stub:8081")
     asyncio.run(app.search.aclose())
     app.search = SearchService(
