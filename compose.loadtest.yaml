@@ -49,6 +49,7 @@ services:
     volumes:
       - ./loadtest/fixtures/delivery_worker.py:/loadtest/fixtures/delivery_worker.py:ro
       - ./loadtest/fixtures/media_job.py:/loadtest/fixtures/media_job.py:ro
+      - ./loadtest/fixtures/barriers.py:/loadtest/fixtures/barriers.py:ro
       - ./loadtest/scenarios/delivery_smoke.py:/loadtest/scenarios/delivery_smoke.py:ro
       - ./loadtest/scenarios/recovery_smoke.py:/loadtest/scenarios/recovery_smoke.py:ro
     networks: !override [backend, loadtest]

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -102,3 +103,36 @@ def test_fixture_preserves_compact_no_reduction_exit(monkeypatch: pytest.MonkeyP
     with pytest.raises(SystemExit) as result:
         media_job.run()
     assert result.value.code == 4
+
+
+def test_fixture_barrier_waits_for_explicit_release(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from loadtest.fixtures import barriers
+
+    path = tmp_path / "before"
+    path.touch()
+    monkeypatch.setenv("LOAD_FAULT_CONTROL_DIRECTORY", str(tmp_path))
+    sleeps: list[float] = []
+
+    def release(delay: float) -> None:
+        assert path.exists()
+        sleeps.append(delay)
+        path.unlink()
+
+    monkeypatch.setattr(barriers.time, "sleep", release)
+    barriers.wait_barrier("before", 30)
+    assert sleeps == [0.05]
+
+
+def test_fixture_barrier_has_a_bounded_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from loadtest.fixtures import barriers
+
+    (tmp_path / "before").touch()
+    monkeypatch.setenv("LOAD_FAULT_CONTROL_DIRECTORY", str(tmp_path))
+    clock = iter((0.0, 181.0))
+    monkeypatch.setattr(barriers.time, "monotonic", lambda: next(clock))
+    with pytest.raises(TimeoutError, match="barrier"):
+        barriers.wait_barrier("before", 30)

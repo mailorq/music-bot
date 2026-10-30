@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+from loadtest.fixtures.barriers import wait_barrier
 from music_bot.media import job
 from music_bot.media.contracts import MediaOptions, PreparedMedia
 from music_bot.media.download import MediaDownloader
@@ -51,7 +52,7 @@ def prepare_fixture(track: Track, directory: Path, options: MediaOptions) -> Pre
         stderr=subprocess.DEVNULL,
     )
     if track.title == "fault-before-marker":
-        time.sleep(30)
+        wait_barrier("before", 30)
     time.sleep(min(max(float(os.getenv("LOAD_PREPARE_DELAY_SECONDS", "0")), 0), 30))
     return MediaProcessor().prepare(output, directory, track, options, Pictures())
 
