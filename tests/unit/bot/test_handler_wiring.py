@@ -1,7 +1,9 @@
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
-from aiogram.types import Chat, Message, Update, User
+import pytest
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from pydantic import SecretStr
 
 from music_bot.bot.main import MusicBot
@@ -11,6 +13,51 @@ from music_bot.catalog.url_parser import parse_direct_track_url
 from music_bot.config import Settings
 from music_bot.jobs.admission import AdmissionResult, DownloadAdmission
 from music_bot.models import Provider, Track
+
+
+@pytest.mark.parametrize("kind", ["message", "callback_query"])
+async def test_dispatcher_does_not_retain_state_for_distinct_users(kind: str) -> None:
+    app = MusicBot(Settings(_env_file=None, bot_token=SecretStr("123456:testtoken")))
+    seen: list[int] = []
+
+    async def receive(event: Message | CallbackQuery) -> None:
+        assert event.from_user is not None
+        seen.append(event.from_user.id)
+
+    app.dispatcher.observers[kind].register(receive)
+    try:
+        for user_id in range(1, 257):
+            user = User(id=user_id, is_bot=False, first_name="test")
+            message = Message(
+                message_id=user_id,
+                date=datetime.now(UTC),
+                chat=Chat(id=user_id, type="private"),
+                from_user=user,
+                text="Example Song",
+            )
+            update = (
+                Update(update_id=user_id, message=message)
+                if kind == "message"
+                else Update(
+                    update_id=user_id,
+                    callback_query=CallbackQuery(
+                        id=str(user_id),
+                        from_user=user,
+                        chat_instance="test",
+                        message=message,
+                        data="view:abcdefghijkl:0",
+                    ),
+                )
+            )
+            await app.dispatcher.feed_update(app.bot, update)
+
+        assert seen == list(range(1, 257))
+        storage = app.dispatcher.storage
+        assert isinstance(storage, MemoryStorage)
+        assert not storage.storage
+    finally:
+        await app._close_resources()
+        await app.bot.session.close()
 
 
 async def test_dispatcher_uses_replacements_registered_once() -> None:

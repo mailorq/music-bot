@@ -145,6 +145,8 @@ Startup verifies policy version, role, kernel boot ID and network namespace cook
 
 Normalized search results expire after 60 seconds; successful empty results after 15 seconds. A Redis fill key coalesces misses with bounded follower wait. Cache eviction can expire result sessions early. Search does not query PostgreSQL.
 
+Telegram dispatch is stateless with FSM middleware disabled. Result sessions and quotas reside in Redis; the bot does not retain per-user conversation records in process memory.
+
 Redacted log snapshots enter a nonblocking queue of 1024 records. One writer owns JSON output and interprocess rotation. Files rotate at 10 MiB with three backups. Shutdown drains for at most two seconds. Overflow, sink failure and forced exit can lose logs. Prefork children create independent writer state. Worker records include queue wait and complete processing duration. Queries, titles and raw provider payloads are not logged.
 
 ## Background tasks

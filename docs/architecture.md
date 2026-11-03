@@ -4,6 +4,8 @@
 
 The bot owns Telegram ingress, strict DTOs, search result sessions and admission. Provider metadata runs through bounded HTTP or guarded child processes. PostgreSQL owns job state; RabbitMQ transports identifiers. Workers own temporary media and Telegram delivery. There is no remotely deployed provider RPC service.
 
+Aiogram FSM middleware is disabled: message and callback routing does not require conversation state. Redis owns expiring result sessions and rate limits; PostgreSQL owns durable download state. Dispatch does not allocate persistent records for each user or chat.
+
 `bot/main.py` owns shared clients, provider gates and application lifetime. `bot/handlers.py` receives those dependencies at startup and owns Telegram messages, callbacks and cached-search orchestration. `jobs/admission.py` returns typed outcomes for quota reservation and durable job creation. Its local semaphore covers database admission only; Telegram acknowledgements run after capacity is released. Cancellation or an ambiguous commit retains the reservation, and a failed acknowledgement does not roll back a committed job.
 
 `bot` composes catalog, storage and runtime clients for Telegram handlers. `catalog` owns provider integrations, URL parsing and SDK IPC; `media` owns stream extraction and conversion. `storage` owns PostgreSQL and Redis access. `jobs` composes storage, media and bounded broker publication for Celery. `runtime` owns processes, logging and metrics. Shared settings and DTOs remain at the package root. Package initializers do not create clients or start processes.

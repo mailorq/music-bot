@@ -47,7 +47,7 @@ class MusicBot:
             token=settings.bot_token.get_secret_value(),
             default=DefaultBotProperties(parse_mode=ParseMode.HTML),
         )
-        self.dispatcher = Dispatcher()
+        self.dispatcher = Dispatcher(disable_fsm=True)
         self.redis = Redis.from_url(
             settings.redis_url,
             socket_connect_timeout=1,
