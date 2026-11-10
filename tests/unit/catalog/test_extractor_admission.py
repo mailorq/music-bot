@@ -6,7 +6,7 @@ import pytest
 
 from music_bot.catalog.direct import DirectMetadataBusy, DirectResolver
 from music_bot.catalog.gate import ProviderGate
-from music_bot.catalog.providers import BandcampAdapter, YoutubeSearchProvider
+from music_bot.catalog.providers import YoutubeSearchProvider
 from music_bot.catalog.search import SearchBusyError, SearchService
 from music_bot.catalog.url_parser import parse_direct_track_url
 from music_bot.models import Provider, Track
@@ -21,9 +21,7 @@ async def test_shared_extractor_saturation_is_busy_without_circuit_failure(
     gate = ProviderGate()
     gate.failed(provider)
     host = "bandcamp" if provider is Provider.BANDCAMP else "youtube"
-    adapter = (
-        BandcampAdapter(slots) if provider is Provider.BANDCAMP else YoutubeSearchProvider(slots)
-    )
+    adapter = YoutubeSearchProvider(slots)
     service = SearchService([adapter], gate=gate)
     resolver = DirectResolver(None, None, gate=gate, extractor_slots=slots)
     direct = parse_direct_track_url(
@@ -33,7 +31,7 @@ async def test_shared_extractor_saturation_is_busy_without_circuit_failure(
     )
     spawn = AsyncMock(side_effect=AssertionError("saturated admission must not spawn a process"))
     monkeypatch.setattr("music_bot.runtime.processes.asyncio.create_subprocess_exec", spawn)
-    search_busy = PROVIDER_REQUESTS.labels(provider.value, "busy")._value.get()
+    search_busy = PROVIDER_REQUESTS.labels(Provider.YOUTUBE.value, "busy")._value.get()
     direct_busy = DIRECT_PROVIDER_REQUESTS.labels(provider.value, "busy")._value.get()
     try:
         async with slots:
@@ -51,7 +49,10 @@ async def test_shared_extractor_saturation_is_busy_without_circuit_failure(
             assert gate._open_until[host] <= monotonic()
             assert slots.locked()
             assert not service._running and not resolver._running
-            assert PROVIDER_REQUESTS.labels(provider.value, "busy")._value.get() == search_busy + 3
+            assert (
+                PROVIDER_REQUESTS.labels(Provider.YOUTUBE.value, "busy")._value.get()
+                == search_busy + 3
+            )
             assert (
                 DIRECT_PROVIDER_REQUESTS.labels(provider.value, "busy")._value.get()
                 == direct_busy + 3

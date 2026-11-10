@@ -122,7 +122,6 @@ class BotUser(HttpUser):
     def catalog_routes(self) -> None:
         for query, source, label in (
             ("itunes sample", "itunes", "Apple Music"),
-            ("bandcamp sample", "bandcamp", "Bandcamp"),
             ("youtube fallback", "youtube", "YouTube"),
         ):
             user_id = next_id()

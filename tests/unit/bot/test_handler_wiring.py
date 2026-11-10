@@ -15,6 +15,21 @@ from music_bot.jobs.admission import AdmissionResult, DownloadAdmission
 from music_bot.models import Provider, Track
 
 
+async def test_bandcamp_is_only_available_for_direct_links() -> None:
+    app = MusicBot(Settings(_env_file=None, bot_token=SecretStr("123456:testtoken")))
+    try:
+        providers = {provider.name for provider in app.search._providers}
+        assert {Provider.YOUTUBE_MUSIC, Provider.ITUNES} <= providers
+        assert Provider.BANDCAMP not in providers
+        assert (
+            parse_direct_track_url("https://artist.bandcamp.com/track/example").provider
+            is Provider.BANDCAMP
+        )
+    finally:
+        await app._close_resources()
+        await app.bot.session.close()
+
+
 @pytest.mark.parametrize("kind", ["message", "callback_query"])
 async def test_dispatcher_does_not_retain_state_for_distinct_users(kind: str) -> None:
     app = MusicBot(Settings(_env_file=None, bot_token=SecretStr("123456:testtoken")))

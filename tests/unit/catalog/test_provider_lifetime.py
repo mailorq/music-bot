@@ -9,7 +9,7 @@ import pytest
 
 from music_bot.catalog.direct import DirectMetadataBusy, DirectResolver
 from music_bot.catalog.gate import ProviderGate
-from music_bot.catalog.providers import BandcampAdapter, iTunesSearchAdapter
+from music_bot.catalog.providers import YoutubeSearchProvider, iTunesSearchAdapter
 from music_bot.catalog.sdk.provider import SDKProvider
 from music_bot.catalog.search import SearchBusyError, SearchService
 from music_bot.catalog.url_parser import parse_direct_track_url
@@ -55,7 +55,7 @@ async def test_search_reaps_child_before_releasing_provider_slot(
 ) -> None:
     processes, started = children
     gate = ProviderGate(parallelism=1)
-    service = SearchService([BandcampAdapter()], timeout_seconds=0.25, gate=gate)
+    service = SearchService([YoutubeSearchProvider()], timeout_seconds=0.25, gate=gate)
     request = asyncio.create_task(service.search("track title", 1))
     await asyncio.wait_for(started.wait(), timeout=2)
     if action == "cancel":
@@ -67,8 +67,8 @@ async def test_search_reaps_child_before_releasing_provider_slot(
         await asyncio.wait_for(request, timeout=2)
     assert processes and all(process.returncode is not None for process in processes)
     assert not service._running
-    assert gate._failures["bandcamp"] == (1 if action == "timeout" else 0)
-    host = await gate.acquire(Provider.BANDCAMP, timeout=0.05)
+    assert gate._failures["youtube"] == (1 if action == "timeout" else 0)
+    host = await gate.acquire(Provider.YOUTUBE, timeout=0.05)
     gate.release(host)
     if action == "shutdown":
         with pytest.raises(SearchBusyError, match="shutting down"):
@@ -176,11 +176,11 @@ async def test_running_direct_extractor_does_not_open_another_provider_circuit(
     processes, started = children
     slots = asyncio.Semaphore(1)
     gate = ProviderGate()
-    gate.failed(Provider.BANDCAMP)
-    service = SearchService([BandcampAdapter(slots)], gate=gate)
+    gate.failed(Provider.YOUTUBE)
+    service = SearchService([YoutubeSearchProvider(slots)], gate=gate)
     resolver = DirectResolver(None, None, gate=gate, extractor_slots=slots)
     owner = asyncio.create_task(
-        resolver.resolve(parse_direct_track_url("https://www.youtube.com/watch?v=abcdefghijk"))
+        resolver.resolve(parse_direct_track_url("https://artist.bandcamp.com/track/song"))
     )
     try:
         await asyncio.wait_for(started.wait(), timeout=2)
@@ -192,8 +192,8 @@ async def test_running_direct_extractor_does_not_open_another_provider_circuit(
         )
         assert all(isinstance(outcome, SearchBusyError) for outcome in outcomes)
         assert len(processes) == 1 and not owner.done() and slots.locked()
-        assert gate._failures["bandcamp"] == 1 and gate._open_until["bandcamp"] == 0
-        assert gate._failures["youtube"] == 0
+        assert gate._failures["youtube"] == 1 and gate._open_until["youtube"] == 0
+        assert gate._failures["bandcamp"] == 0
     finally:
         owner.cancel()
         await asyncio.gather(owner, return_exceptions=True)

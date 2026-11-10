@@ -14,7 +14,6 @@ from pydantic import SecretStr
 
 from music_bot.catalog.direct import DirectMetadataInvalid, DirectResolver
 from music_bot.catalog.providers import (
-    BandcampAdapter,
     SearchBackend,
     YoutubeSearchProvider,
     iTunesSearchAdapter,
@@ -313,7 +312,6 @@ async def check_catalogs() -> list[Result]:
     providers: list[SearchBackend] = [
         SDKProvider(Provider.YOUTUBE_MUSIC),
         iTunesSearchAdapter(),
-        BandcampAdapter(),
         YoutubeSearchProvider(),
     ]
     credentials: tuple[tuple[SDKName, SecretStr | None, SecretStr | None], ...] = (
@@ -333,11 +331,7 @@ async def check_catalogs() -> list[Result]:
                 }
             )
     for provider in providers:
-        query = (
-            "Kevin MacLeod Wholesome"
-            if provider.name is Provider.BANDCAMP
-            else "Rick Astley Never Gonna Give You Up"
-        )
+        query = "Rick Astley Never Gonna Give You Up"
         result: Result = {"phase": "search", "provider": provider.name.value, "query": query}
         started = time.monotonic()
         try:

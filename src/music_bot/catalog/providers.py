@@ -398,24 +398,6 @@ class iTunesSearchAdapter:
         return tracks
 
 
-class BandcampAdapter:
-    name = Provider.BANDCAMP
-
-    def __init__(self, slots: asyncio.Semaphore | None = None) -> None:
-        self._slots = (
-            slots if slots is not None else asyncio.Semaphore(METADATA_PROCESS_PARALLELISM)
-        )
-
-    async def asearch(self, query: str, limit: int) -> list[Track]:
-        output = await run_python(
-            "music_bot.catalog.bandcamp_search",
-            orjson.dumps({"query": query, "limit": min(limit, 3)}),
-            timeout=4,
-            slots=self._slots,
-        )
-        return TypeAdapter(list[Track]).validate_json(output)
-
-
 class YoutubeSearchProvider:
     name = Provider.YOUTUBE
 

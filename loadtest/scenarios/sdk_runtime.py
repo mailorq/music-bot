@@ -69,7 +69,7 @@ async def run() -> None:
                 *original(module)[:-2],
                 "-c",
                 "import time; "
-                "from music_bot.catalog import bandcamp_search, direct_extract, youtube_search; "
+                "from music_bot.catalog import direct_extract, youtube_search; "
                 "from yt_dlp import YoutubeDL; "
                 "ydl=YoutubeDL({'quiet':True,'cachedir':False,'noplaylist':True}); "
                 "ydl.get_info_extractor('Youtube'); ydl.get_info_extractor('Bandcamp'); "

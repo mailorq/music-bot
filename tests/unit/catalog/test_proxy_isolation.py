@@ -4,17 +4,16 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import Mock
 
-import httpx
 import pytest
 import requests
 from yt_dlp import YoutubeDL
 
-from music_bot.catalog import bandcamp_search, direct_extract, youtube_search
+from music_bot.catalog import direct_extract, youtube_search
 from music_bot.catalog.providers import SoundcloudProvider, SpotifyProvider
 from music_bot.catalog.url_parser import parse_direct_track_url
 from music_bot.media import download, matching
 from music_bot.media.errors import DownloadError
-from music_bot.models import Provider, Track
+from music_bot.models import Track
 from music_bot.runtime.processes import _child_environment
 
 
@@ -145,7 +144,7 @@ def test_ytdlp_cannot_inherit_proxy_from_environment(
     modules = {
         "direct": direct_extract,
         "youtube": youtube_search,
-        "bandcamp": bandcamp_search,
+        "bandcamp": direct_extract,
         "download": download,
         "match": matching,
     }
@@ -157,51 +156,27 @@ def test_ytdlp_cannot_inherit_proxy_from_environment(
         raise DownloadError("checked before network")
 
     monkeypatch.setattr(modules[operation], "YoutubeDL", inspect_transport)
-    direct = parse_direct_track_url("https://www.youtube.com/watch?v=abcdefghijk")
+    direct = parse_direct_track_url(
+        "https://artist.bandcamp.com/track/song"
+        if operation == "bandcamp"
+        else "https://www.youtube.com/watch?v=abcdefghijk"
+    )
     track = Track(
-        provider=Provider.YOUTUBE,
+        provider=direct.provider,
         provider_id=direct.track_id,
         title="Test track",
         artist="Test artist",
         duration_seconds=180,
         url=direct.clean_url,
     )
-    if operation == "bandcamp":
-        original = httpx.Client
-
-        def respond(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                200,
-                json={
-                    "auto": {
-                        "results": [
-                            {
-                                "type": "t",
-                                "id": 1,
-                                "name": "Test track",
-                                "band_name": "Test artist",
-                                "item_url_path": "https://test.bandcamp.com/track/test",
-                            }
-                        ]
-                    }
-                },
-            )
-
-        def make_client(**kwargs: object) -> httpx.Client:
-            assert kwargs["trust_env"] is False
-            return original(transport=httpx.MockTransport(respond), **kwargs)
-
-        monkeypatch.setattr(bandcamp_search.httpx, "Client", make_client)
     if operation == "match":
         monkeypatch.setattr(matching, "selection_deadline", nullcontext)
         monkeypatch.setattr(matching, "YoutubeMusicProvider", lambda: Mock(search=lambda *a: []))
     with pytest.raises(DownloadError, match="checked before network"):
-        if operation == "direct":
+        if operation in {"direct", "bandcamp"}:
             direct_extract.extract(direct)
         elif operation == "youtube":
             youtube_search.search("test track", 1)
-        elif operation == "bandcamp":
-            bandcamp_search.search("test track", 1)
         elif operation == "download":
             download.MediaDownloader().download(track, tmp_path)
         else:

@@ -1,6 +1,6 @@
 # music bot
 
-Telegram bot for catalog search and direct single-track links from YouTube Music, YouTube, Spotify, Apple Music, SoundCloud and Bandcamp. Search results provide open-track and download actions. Direct links create a download job without a result session. Spotify and iTunes supply metadata; audio is matched on YouTube by artist, title and duration. Output preserves compatible source audio, includes available artwork and stays within 30-1200 seconds and 50,000,000 bytes.
+Telegram bot for music search and downloads from single-track links. Search covers YouTube Music, YouTube fallback, Apple Music and configured Spotify and SoundCloud catalogs. Bandcamp supports direct track links. Search results provide open-track and download actions. Direct links create a download job without a result session. Spotify and iTunes supply metadata; audio is matched on YouTube by artist, title and duration. Output preserves compatible source audio, includes available artwork and stays within 30-1200 seconds and 50,000,000 bytes.
 
 Bot messages and buttons are in English. Track titles and artist names retain their original language.
 
@@ -50,7 +50,7 @@ One Compose host contains one bot, two media slots and single datastore instance
 | Infra | Docker Compose, ffmpeg/libmp3lame, Deno/EJS, Prometheus, Grafana, Loki, Alloy |
 | Quality | pytest, Ruff, strict mypy, Alembic, Locust, GitHub Actions |
 
-SoundCloud uses an unofficial frontend API. Bandcamp public search is undocumented. Provider availability, credentials and platform quotas constrain catalog results. Artist/title matching with a duration tolerance of five seconds or two percent, whichever is greater, cannot prove recording identity and may reject valid variants. The keyless iTunes API has no documented ISRC field; ISRC remains optional.
+SoundCloud uses an unofficial frontend API. Provider availability, credentials and platform quotas constrain catalog results. Artist/title matching with a duration tolerance of five seconds or two percent, whichever is greater, cannot prove recording identity and may reject valid variants. The keyless iTunes API has no documented ISRC field; ISRC remains optional.
 
 ## Audio output
 
@@ -94,7 +94,7 @@ Telegram identity comes from `from_user.id`; there is no local account system, W
 
 The database admission slot is released before sending the Telegram acknowledgement. A failed acknowledgement does not refund a committed job. Redis Lua reservations spend download quotas atomically. Replayed request keys share a reservation. Confirmed admission rejection refunds it; an ambiguous database commit retains it. Redis failure closes affected paths. Cache misses share a 100-per-second upstream budget. YouTube, Spotify and SoundCloud each admit one concurrent path; other provider hosts admit four. Search, direct lookup and short-link resolution share each host's gate. Three provider failures open its circuit for 30 seconds. Local capacity rejection and caller cancellation do not change the failure count.
 
-Each synchronous SDK has one persistent child and executes one operation at a time. Local startup has a ten-second budget; search has four seconds and SDK direct lookup eight seconds. Timeout/cancellation reaps the child before capacity is reused. Bandcamp, YouTube fallback and direct extractors share one metadata slot. An occupied metadata slot rejects new extraction immediately as busy without changing circuit state. Raw SDK response allocations remain subject to the bot cgroup.
+Each synchronous SDK has one persistent child and executes one operation at a time. Local startup has a ten-second budget; search has four seconds and SDK direct lookup eight seconds. Timeout/cancellation reaps the child before capacity is reused. YouTube fallback and direct extractors share one metadata slot. An occupied metadata slot rejects new extraction immediately as busy without changing circuit state. Raw SDK response allocations remain subject to the bot cgroup.
 
 Provider HTTP errors, child transport failures and extractor failures count toward circuit opening. Direct Spotify lookups treat HTTP 400/404 as an invalid or missing track; SoundCloud lookups treat HTTP 404 the same way. These rejections do not open the circuit. A valid empty response and a confirmed invalid track remain separate outcomes. YouTube fallback reads flat search entries without expanding each video; the downloader performs full extraction before fetching audio.
 

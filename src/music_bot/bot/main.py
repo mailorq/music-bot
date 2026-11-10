@@ -19,12 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from music_bot.bot.handlers import BotHandlers
 from music_bot.catalog.direct import DirectResolver
 from music_bot.catalog.gate import ProviderGate
-from music_bot.catalog.providers import (
-    BandcampAdapter,
-    SearchBackend,
-    YoutubeSearchProvider,
-    iTunesSearchAdapter,
-)
+from music_bot.catalog.providers import SearchBackend, YoutubeSearchProvider, iTunesSearchAdapter
 from music_bot.catalog.sdk.provider import SDKProvider
 from music_bot.catalog.search import SearchService
 from music_bot.catalog.url_resolver import SoundcloudShortResolver, SpotifyShortResolver
@@ -84,7 +79,6 @@ class MusicBot:
         providers: list[SearchBackend] = [
             SDKProvider(Provider.YOUTUBE_MUSIC, search_timeout=settings.search_timeout_seconds),
             iTunesSearchAdapter(),
-            BandcampAdapter(self._extractor_slots),
         ]
         direct_soundcloud: SDKProvider | None = None
         direct_spotify: SDKProvider | None = None

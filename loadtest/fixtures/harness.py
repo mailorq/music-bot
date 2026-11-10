@@ -24,12 +24,10 @@ class SyntheticProvider:
     async def asearch(self, query: str, limit: int) -> list[Track]:
         lower = query.casefold()
         if self.name is Provider.YOUTUBE_MUSIC and any(
-            source in lower for source in ("itunes", "bandcamp", "fallback")
+            source in lower for source in ("itunes", "fallback")
         ):
             return []
         if self.name is Provider.ITUNES and "itunes" not in lower:
-            return []
-        if self.name is Provider.BANDCAMP and "bandcamp" not in lower:
             return []
         if self.name is Provider.YOUTUBE and "fallback" not in lower:
             return []
@@ -37,7 +35,6 @@ class SyntheticProvider:
         urls = {
             Provider.YOUTUBE_MUSIC: f"https://music.youtube.com/watch?v={identifier}",
             Provider.ITUNES: f"https://music.apple.com/us/song/{identifier}",
-            Provider.BANDCAMP: f"https://artist.bandcamp.com/track/{identifier}",
             Provider.YOUTUBE: f"https://www.youtube.com/watch?v={identifier}",
         }
         return [
@@ -99,7 +96,6 @@ def run() -> None:
         [
             SyntheticProvider(Provider.YOUTUBE_MUSIC),
             SyntheticProvider(Provider.ITUNES),
-            SyntheticProvider(Provider.BANDCAMP),
         ],
         youtube_fallback=SyntheticProvider(Provider.YOUTUBE),
         timeout_seconds=2,

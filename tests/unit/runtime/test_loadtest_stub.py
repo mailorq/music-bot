@@ -44,13 +44,11 @@ async def test_synthetic_catalog_routes_match_source_cases() -> None:
     providers = [
         SyntheticProvider(Provider.YOUTUBE_MUSIC),
         SyntheticProvider(Provider.ITUNES),
-        SyntheticProvider(Provider.BANDCAMP),
         SyntheticProvider(Provider.YOUTUBE),
     ]
     for query, expected in (
         ("Oasis Wonderwall", Provider.YOUTUBE_MUSIC),
         ("itunes sample", Provider.ITUNES),
-        ("bandcamp sample", Provider.BANDCAMP),
         ("youtube fallback", Provider.YOUTUBE),
     ):
         tracks = [track for provider in providers for track in await provider.asearch(query, 1)]

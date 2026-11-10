@@ -4,22 +4,10 @@ from typing import Any
 import httpx
 import pytest
 
-from music_bot.catalog.bandcamp_search import search as bandcamp_search
 from music_bot.catalog.providers import iTunesSearchAdapter
 from music_bot.catalog.search import SearchBusyError, SearchService
 from music_bot.catalog.youtube_search import search as youtube_search
 from music_bot.models import Provider, Track
-
-
-class FakeResponse:
-    def __init__(self, payload: dict[str, object]) -> None:
-        self.payload = payload
-
-    def raise_for_status(self) -> None:
-        return None
-
-    def json(self) -> dict[str, object]:
-        return self.payload
 
 
 async def test_itunes_filters_raw_millisecond_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -50,67 +38,6 @@ async def test_itunes_filters_raw_millisecond_boundaries(monkeypatch: pytest.Mon
     assert [track.provider_id for track in tracks] == ["1", "2"]
     assert [track.duration_seconds for track in tracks] == [30, 1200]
     assert all(track.isrc is None for track in tracks)
-
-
-def test_bandcamp_uses_public_track_pages_and_validates_duration(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class Client:
-        def __init__(self, **kwargs: object) -> None:
-            pass
-
-        def __enter__(self) -> Client:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def post(self, url: str, json: dict[str, object]) -> FakeResponse:
-            assert json["search_filter"] == "t"
-            results = [
-                {
-                    "type": "t",
-                    "id": index,
-                    "name": "Live Set",
-                    "band_name": "Artist",
-                    "item_url_path": link,
-                    "img": "https://f4.bcbits.com/img/123.jpg",
-                }
-                for index, link in enumerate(
-                    (
-                        "https://artist.bandcamp.com/track/live-set",
-                        "https://evil.example/track/live-set",
-                        "https://artist.bandcamp.com/track/too-long",
-                    )
-                )
-            ]
-            return FakeResponse({"auto": {"results": results}})
-
-    class FakeYdl:
-        def __init__(self, options: dict[str, Any]) -> None:
-            pass
-
-        def __enter__(self) -> FakeYdl:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def extract_info(self, url: str, download: bool) -> dict[str, object]:
-            assert not download
-            return {
-                "duration": 1201 if url.endswith("too-long") else 30,
-                "extractor_key": "Bandcamp",
-                "webpage_url": url,
-            }
-
-    monkeypatch.setattr("music_bot.catalog.bandcamp_search.httpx.Client", Client)
-    monkeypatch.setattr("music_bot.catalog.bandcamp_search.YoutubeDL", FakeYdl)
-
-    tracks = bandcamp_search("live set", 3)
-    assert len(tracks) == 1
-    assert tracks[0].provider is Provider.BANDCAMP
-    assert tracks[0].duration_seconds == 30
 
 
 @pytest.mark.asyncio
