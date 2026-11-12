@@ -70,7 +70,7 @@ For a known dead worker, inspect and lock the exact row before changing its dead
 
 Inspect job ID, user/chat, attempt, timestamps, marker and any stored file ID without exposing tokens or track payloads in public logs. Check the recipient's actual outcome through an operator-supported channel. A confirmed missing file can be requested in a new Telegram message; it receives a new request key and normal quotas. Do not clear the marker or reset terminal status speculatively. Confirmed sends whose completion persistence failed may require a fenced administrative status correction.
 
-Resolve within the seven-day terminal retention window. Retention is not a durable delivery audit archive. HTTP 5xx retries remain a possible duplicate boundary; Telegram provides no shared idempotency key.
+Resolve within the seven-day terminal retention window. Telegram HTTP 5xx responses enter the same reconciliation path because delivery may have occurred before the error response.
 
 ## backup and restore
 

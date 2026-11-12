@@ -124,16 +124,21 @@ def test_post_send_database_failure_retries_only_persistence(
 
 
 @pytest.mark.parametrize(
-    "body",
-    [b"{", b'{"ok":true,"result":{"audio":{"file_id":""}}}', b"x" * 65537],
-    ids=["invalid_json", "empty_file_id", "oversized"],
+    "status,body",
+    [
+        (200, b"{"),
+        (200, b'{"ok":true,"result":{"audio":{"file_id":""}}}'),
+        (200, b"x" * 65537),
+        (502, b"bad gateway"),
+    ],
+    ids=["invalid_json", "empty_file_id", "oversized", "gateway_error"],
 )
-def test_unusable_success_response_is_unknown(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: bytes
+def test_unconfirmed_delivery_response_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int, body: bytes
 ) -> None:
     worker = importlib.import_module("music_bot.jobs.worker")
     original = httpx.Client
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body))
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, content=body))
     monkeypatch.setattr(worker, "settings", WorkerSettings(bot_token="123456:testtoken"))
     monkeypatch.setattr(
         worker.httpx, "Client", lambda **kwargs: original(transport=transport, **kwargs)

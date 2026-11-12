@@ -183,25 +183,26 @@ def _send_audio(chat_id: int, track: Track, media: MediaUpload, job_id: uuid.UUI
             files=files,
         ) as response,
     ):
-        transient = response.status_code == 429 or response.status_code >= 500
-        if not transient:
+        if response.status_code >= 500:
+            raise DeliveryUnknownError("telegram returned a server error after upload")
+        rate_limited = response.status_code == 429
+        if not rate_limited:
             response.raise_for_status()
         body = bytearray()
         for chunk in response.iter_bytes(chunk_size=4096):
             body.extend(chunk)
             if len(body) > 64 * 1024:
-                if transient:
+                if rate_limited:
                     raise RetryableDeliveryError(15)
                 raise DeliveryUnknownError("telegram response is too large")
-    if transient:
+    if rate_limited:
         delay = 15
-        if response.status_code == 429:
-            try:
-                retry_after = orjson.loads(body).get("parameters", {}).get("retry_after")
-                if isinstance(retry_after, int) and not isinstance(retry_after, bool):
-                    delay = min(max(retry_after, 1), 300)
-            except ValueError, AttributeError:
-                pass
+        try:
+            retry_after = orjson.loads(body).get("parameters", {}).get("retry_after")
+            if isinstance(retry_after, int) and not isinstance(retry_after, bool):
+                delay = min(max(retry_after, 1), 300)
+        except ValueError, AttributeError:
+            pass
         raise RetryableDeliveryError(delay)
     try:
         parsed = _TelegramResponse.model_validate_json(body)
