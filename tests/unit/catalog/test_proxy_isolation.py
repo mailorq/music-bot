@@ -75,14 +75,28 @@ def test_soundcloud_disables_proxy_before_api_call(
                 provider.lookup(parse_direct_track_url("https://soundcloud.com/test/track"))
 
 
-def test_native_children_do_not_inherit_proxy_routes(
+def test_native_children_inherit_only_runtime_environment(
     monkeypatch: pytest.MonkeyPatch, proxy_environment: None
 ) -> None:
     monkeypatch.setenv("PATH", "test-path")
+    monkeypatch.setenv("DENO_DIR", "/tmp/fixture-deno")
+    credentials = (
+        "BOT_TOKEN",
+        "WEBHOOK_SECRET",
+        "DATABASE_SYNC_URL",
+        "RABBITMQ_URL",
+        "REDIS_URL",
+        "SPOTIFY_CLIENT_SECRET",
+        "FIXTURE_CREDENTIAL",
+    )
+    for key in credentials:
+        monkeypatch.setenv(key, "fixture-only")
     monkeypatch.setenv("fTp_PrOxY", "http://127.0.0.1:9")
     environment = _child_environment()
     assert not any(key.casefold().endswith("_proxy") for key in environment)
+    assert not set(credentials).intersection(environment)
     assert environment["PATH"] == "test-path"
+    assert environment["DENO_DIR"] == "/tmp/fixture-deno"
     assert environment["MUSIC_BOT_PARENT_PID"].isdecimal()
 
 

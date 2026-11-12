@@ -17,7 +17,9 @@ def run_fixture(
 ) -> None:
     if module != "music_bot.media.job":
         raise ValueError("unexpected fixture module")
-    run_python_sync("loadtest.fixtures.media_job", payload, timeout, arguments)
+    delay = os.getenv("LOAD_PREPARE_DELAY_SECONDS", "0")
+    control = os.getenv("LOAD_FAULT_CONTROL_DIRECTORY", "")
+    run_python_sync("loadtest.fixtures.media_job", payload, timeout, (*arguments, delay, control))
 
 
 def send_fixture(chat_id: int, track: Track, media: MediaUpload, job_id: uuid.UUID) -> str:
