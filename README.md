@@ -89,7 +89,7 @@ Telegram identity comes from `from_user.id`; there is no local account system, W
 | Direct metadata | 3 per 10 seconds per user; 20 per second globally |
 | iTunes | One global call per four seconds |
 | Active jobs | 20 globally, 2 per user |
-| Webhooks | 128 concurrent handlers; 50 ms admission wait |
+| Webhooks | 128 concurrent handlers; immediate overload rejection; 64 KiB uncompressed body and a five-second body read deadline |
 | Database admission | 8 handlers; 100 ms admission wait |
 
 The database admission slot is released before sending the Telegram acknowledgement. A failed acknowledgement does not refund a committed job. Redis Lua reservations spend download quotas atomically. Replayed request keys share a reservation. Confirmed admission rejection refunds it; an ambiguous database commit retains it. Redis failure closes affected paths. Cache misses share a 100-per-second upstream budget. YouTube, Spotify and SoundCloud each admit one concurrent path; other provider hosts admit four. Search, direct lookup and short-link resolution share each host's gate. Three provider failures open its circuit for 30 seconds. Local capacity rejection and caller cancellation do not change the failure count.

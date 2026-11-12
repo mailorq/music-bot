@@ -79,7 +79,7 @@ The base Compose topology has no strict outbound policy. The overlay supports ro
 
 ## capacity model
 
-There is one bot CPU and two media CPUs/slots in the release topology. Handler admission is 128; direct metadata admission is eight; database admission is eight. One synchronous SDK executes at a time per provider. iTunes admits one call every four seconds. These ceilings exist independently of parser or inbound HTTP speed.
+There is one bot CPU and two media CPUs/slots in the release topology. Webhook admission rejects excess requests when 128 handlers are active and owns each slot until dispatch returns. Authentication precedes the five-second, 64 KiB body read; server-side request decompression is disabled. Direct metadata admission is eight; database admission is eight. One synchronous SDK executes at a time per provider. iTunes admits one call every four seconds.
 
 MP3 at 320 kbit/s for 1200 seconds is about 48 MB before metadata. Each slot can retain a 100 MiB source and one output candidate of approximately the same size, plus bounded artwork. Rejected candidates are deleted before fallback; two slots leave room within the 512 MiB tmpfs for these files, but decoder memory and temporary download fragments still require cgroup headroom. The 512 MiB tmpfs counts against the 1 GiB worker cgroup. The bot has a 512 MiB cgroup; raw SDK allocations precede IPC caps.
 
