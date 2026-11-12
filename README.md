@@ -165,7 +165,7 @@ A worker claims a 720-second lease, prepares media and validates an 8 KiB sideca
 
 A crash between the marker commit and POST can leave an unsent track unknown. Telegram provides no shared idempotency key. The bot reports an unknown outcome for operator reconciliation. Recovery procedures are in [operations.md](docs/operations.md).
 
-Messages merged into an active direct download retain their own request keys in PostgreSQL. Replaying those messages returns the original job's state after completion as well. These aliases share the job's seven-day retention; a new message can request a completed track again.
+Messages merged into an active direct download retain their own request keys in PostgreSQL. Each job admits up to 128 aliases and returns a queue-busy response for new aliases at capacity. Replaying admitted messages returns the original job's state after completion as well. These aliases share the job's seven-day terminal retention; a new message can request a completed track again.
 
 ## Architecture decisions
 

@@ -39,6 +39,7 @@ from music_bot.storage.sync_database import create_sync_sessions as create_sync_
 _DOWNLOAD_LEASE_SECONDS = DOWNLOAD_TASK_TIME_LIMIT_SECONDS + 120
 _MAX_ACTIVE_DOWNLOADS = 20
 _MAX_USER_ACTIVE_DOWNLOADS = 2
+_MAX_DOWNLOAD_ALIASES = 128
 _TERMINAL_RETENTION = timedelta(days=7)
 
 
@@ -208,6 +209,15 @@ async def enqueue_download(
                     .select_from(DownloadJob)
                     .where(active, DownloadJob.user_id == user_id)
                 )
+            else:
+                alias_at_capacity = await session.scalar(
+                    select(DownloadRequestAlias.request_key)
+                    .where(DownloadRequestAlias.job_id == duplicate.id)
+                    .offset(_MAX_DOWNLOAD_ALIASES - 1)
+                    .limit(1)
+                )
+                if alias_at_capacity is not None:
+                    raise DownloadQueueFull("active download alias capacity is full")
         except SQLAlchemyError as error:
             raise DownloadAdmissionNotStarted from error
         if duplicate is not None:

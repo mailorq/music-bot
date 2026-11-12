@@ -36,13 +36,13 @@ async def test_connection_failure_before_insert_is_refundable() -> None:
         await enqueue_download(Sessions(), "a" * 64, 42, 42, track)
 
 
-@pytest.mark.parametrize("failure", ["insert", "commit"])
-async def test_alias_write_failure_keeps_uncertain_outcome(failure: str) -> None:
+@pytest.mark.parametrize("failure", ["read", "insert", "commit"])
+async def test_alias_failure_preserves_admission_boundary(failure: str) -> None:
     duplicate = SimpleNamespace(id=uuid.uuid4(), status="pending")
 
     class Session:
         def __init__(self) -> None:
-            self.results = iter((None, duplicate, 1, 1))
+            self.results = iter((None, duplicate))
             self.executions = 0
 
         async def __aenter__(self) -> Session:
@@ -58,7 +58,12 @@ async def test_alias_write_failure_keeps_uncertain_outcome(failure: str) -> None
                 raise SQLAlchemyError("alias insert failed")
 
         async def scalar(self, statement: object) -> object:
-            return next(self.results)
+            try:
+                return next(self.results)
+            except StopIteration:
+                if failure == "read":
+                    raise SQLAlchemyError("alias capacity lookup failed") from None
+                return None
 
     class Sessions:
         def begin(self) -> Session:
@@ -72,5 +77,6 @@ async def test_alias_write_failure_keeps_uncertain_outcome(failure: str) -> None
         artist="Sample",
         url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
     )
-    with pytest.raises(SQLAlchemyError, match=f"alias {failure} failed"):
+    expected = DownloadAdmissionNotStarted if failure == "read" else SQLAlchemyError
+    with pytest.raises(expected):
         await enqueue_download(Sessions(), "b" * 64, 42, 42, track, dedupe_active_track=True)
