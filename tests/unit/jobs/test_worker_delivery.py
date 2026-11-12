@@ -78,8 +78,9 @@ def test_worker_sends_mp3_and_reads_file_id(
         assert worker._send_audio(42, track, media, uuid.uuid4()) == "telegram-file-id"
 
 
-def test_telegram_429_schedules_bounded_retry(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("retry_after,expected_delay", [(15, 15), (300, 300), (301, None)])
+def test_telegram_429_respects_retry_after_and_queue_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, retry_after: int, expected_delay: int | None
 ) -> None:
     monkeypatch.setenv("BOT_TOKEN", "123456:testtoken")
     worker = importlib.import_module("music_bot.jobs.worker")
@@ -97,11 +98,8 @@ def test_telegram_429_schedules_bounded_retry(
     class FakeResponse:
         status_code = 429
 
-        def json(self) -> dict[str, Any]:
-            return {"parameters": {"retry_after": 900}}
-
         def iter_bytes(self, chunk_size: int) -> Iterator[bytes]:
-            yield b'{"parameters":{"retry_after":900}}'
+            yield f'{{"parameters":{{"retry_after":{retry_after}}}}}'.encode()
 
     class FakeClient:
         def __init__(self, timeout: int, trust_env: bool) -> None:
@@ -123,10 +121,10 @@ def test_telegram_429_schedules_bounded_retry(
     monkeypatch.setattr(worker.httpx, "Client", FakeClient)
     with (
         open_upload(tmp_path, prepared_fixture(audio_path)) as media,
-        pytest.raises(worker.RetryableDeliveryError) as error,
+        pytest.raises(worker.DeliveryRateLimitedError) as error,
     ):
         worker._send_audio(42, track, media, uuid.uuid4())
-    assert error.value.delay_seconds == 300
+    assert error.value.delay_seconds == expected_delay
 
 
 def test_exhausted_claim_notifies_without_media_work(monkeypatch: pytest.MonkeyPatch) -> None:

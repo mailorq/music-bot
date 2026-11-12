@@ -32,17 +32,18 @@ def _track() -> Track:
 
 
 @pytest.mark.parametrize(
-    "error_type",
+    "error_type,expected",
     [
-        httpx.ReadError,
-        httpx.WriteError,
-        httpx.ReadTimeout,
-        httpx.WriteTimeout,
-        httpx.RemoteProtocolError,
+        (httpx.ReadError, "delivery_unknown"),
+        (httpx.WriteError, "delivery_unknown"),
+        (httpx.ReadTimeout, "delivery_unknown"),
+        (httpx.WriteTimeout, "delivery_unknown"),
+        (httpx.RemoteProtocolError, "delivery_unknown"),
+        (None, "telegram_rate_limited"),
     ],
 )
-def test_ambiguous_send_never_notifies_failure_or_resends(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error_type: type[httpx.RequestError]
+def test_terminal_delivery_failure_does_not_notify_or_retry(
+    monkeypatch: pytest.MonkeyPatch, error_type: type[httpx.RequestError] | None, expected: str
 ) -> None:
     worker = importlib.import_module("music_bot.jobs.worker")
     job = MagicMock(
@@ -57,7 +58,11 @@ def test_ambiguous_send_never_notifies_failure_or_resends(
     marker = MagicMock()
     failed = MagicMock()
     notify = MagicMock()
-    send = MagicMock(side_effect=error_type("peer disconnected"))
+    send = MagicMock(
+        side_effect=worker.DeliveryRateLimitedError(None)
+        if error_type is None
+        else error_type("peer disconnected")
+    )
     monkeypatch.setattr(worker, "sessions", MagicMock())
     monkeypatch.setattr(worker, "claim_download", lambda *args: job)
     monkeypatch.setattr(worker, "mark_delivery_started", marker)
@@ -68,7 +73,8 @@ def test_ambiguous_send_never_notifies_failure_or_resends(
     worker.run_download(str(uuid.uuid4()))
     marker.assert_called_once()
     send.assert_called_once()
-    assert failed.call_args.args[3] == "delivery_unknown"
+    assert failed.call_args.args[3] == expected
+    assert failed.call_args.kwargs.get("retry_delay_seconds") is None
     notify.assert_not_called()
 
 

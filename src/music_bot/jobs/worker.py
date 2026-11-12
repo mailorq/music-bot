@@ -130,10 +130,10 @@ class _TelegramResponse(BaseModel):
     result: _TelegramMessage
 
 
-class RetryableDeliveryError(Exception):
-    def __init__(self, delay_seconds: int) -> None:
+class DeliveryRateLimitedError(Exception):
+    def __init__(self, delay_seconds: int | None) -> None:
         self.delay_seconds = delay_seconds
-        super().__init__("telegram delivery is temporarily unavailable")
+        super().__init__("telegram delivery is rate limited")
 
 
 class DeliveryUnknownError(Exception):
@@ -193,17 +193,17 @@ def _send_audio(chat_id: int, track: Track, media: MediaUpload, job_id: uuid.UUI
             body.extend(chunk)
             if len(body) > 64 * 1024:
                 if rate_limited:
-                    raise RetryableDeliveryError(15)
+                    raise DeliveryRateLimitedError(15)
                 raise DeliveryUnknownError("telegram response is too large")
     if rate_limited:
-        delay = 15
+        delay: int | None = 15
         try:
             retry_after = orjson.loads(body).get("parameters", {}).get("retry_after")
             if isinstance(retry_after, int) and not isinstance(retry_after, bool):
-                delay = min(max(retry_after, 1), 300)
+                delay = max(retry_after, 1) if retry_after <= 300 else None
         except ValueError, AttributeError:
             pass
-        raise RetryableDeliveryError(delay)
+        raise DeliveryRateLimitedError(delay)
     try:
         parsed = _TelegramResponse.model_validate_json(body)
     except (ValidationError, ValueError) as error:
@@ -288,17 +288,15 @@ def run_download(job_id: str) -> None:
             job.chat_id, "The original audio is already compact. No additional file was sent."
         )
         return
-    except RetryableDeliveryError as error:
+    except DeliveryRateLimitedError as error:
         with database_session(sessions) as session:
-            retrying = fail_download(
+            fail_download(
                 session,
                 parsed_id,
                 job.attempts,
-                "telegram_transient",
+                "telegram_rate_limited",
                 retry_delay_seconds=error.delay_seconds,
             )
-        if not retrying:
-            _notify_failure(job.chat_id)
         return
     except httpx.ConnectError, httpx.ConnectTimeout:
         with database_session(sessions) as session:
