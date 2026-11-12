@@ -27,12 +27,11 @@ async def main() -> None:
         direct=True,
     )
     try:
-        with httpx.Client(
+        async with httpx.AsyncClient(
             base_url="http://telegram-stub:8081", timeout=5, trust_env=False
         ) as client:
             deadline = time.monotonic() + 180
             while time.monotonic() < deadline:
-                worker.dispatch_downloads()
                 async with sessions() as session:
                     active = await session.scalar(
                         select(func.count())
@@ -47,17 +46,17 @@ async def main() -> None:
             for mode, status, attempts, delivered in (
                 ("success", "sent", 1, 1),
                 ("retry", "sent", 2, 1),
-                ("server_error", "sent", 2, 1),
+                ("server_error", "failed", 1, 1),
                 ("rejected", "failed", 1, 0),
                 ("malformed", "failed", 1, 1),
                 ("disconnect", "failed", 1, 1),
             ):
-                client.post("/control", json={"mode": mode, "remaining": 1}).raise_for_status()
+                response = await client.post("/control", json={"mode": mode, "remaining": 1})
+                response.raise_for_status()
                 user_id = uuid.uuid4().int % ((1 << 63) - 1) + 1
                 job = await enqueue_download(sessions, uuid.uuid4().hex, user_id, user_id, track)
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
-                    worker.dispatch_downloads()
                     async with sessions() as session:
                         row = await session.scalar(
                             select(DownloadJob).where(DownloadJob.id == job.id)
@@ -73,13 +72,21 @@ async def main() -> None:
                     row.status,
                     row.attempts,
                 )
-                if mode in {"malformed", "disconnect"}:
+                if mode in {"server_error", "malformed", "disconnect"}:
                     assert row.error_code == "delivery_unknown"
                 if status == "sent":
                     assert row.file_id and row.delivery_started_at
-                worker.celery_app.send_task("music_bot.download", args=[str(job.id)], expires=125)
+                await asyncio.to_thread(
+                    worker.celery_app.send_task,
+                    "music_bot.download",
+                    args=[str(job.id)],
+                    expires=125,
+                    retry=False,
+                    timeout=3,
+                    confirm_timeout=3,
+                )
                 await asyncio.sleep(0.5)
-                counts = client.get("/stats").json()["audio_by_chat"]
+                counts = (await client.get("/stats")).raise_for_status().json()["audio_by_chat"]
                 assert counts.get(str(user_id), 0) == delivered, (mode, counts.get(str(user_id)))
                 print(
                     f"{mode}: {status}, attempts={attempts}, accepted_audio={delivered}", flush=True
@@ -119,7 +126,6 @@ async def main() -> None:
                 )
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
-                    worker.dispatch_downloads()
                     async with sessions() as session:
                         row = await session.get(DownloadJob, job.id)
                         assert row is not None
@@ -135,7 +141,8 @@ async def main() -> None:
                 print(f"auto {format}: sent with verified media facts", flush=True)
                 if not prepared.smaller_available:
                     continue
-                data = client.get(f"/latest/{user_id}/compact").json()["data"]
+                response = await client.get(f"/latest/{user_id}/compact")
+                data = response.raise_for_status().json()["data"]
                 assert data == f"compact:{job.id.hex}"
                 key = hashlib.sha256(f"compact:1:{user_id}:{job.id.hex}".encode()).hexdigest()
                 payload = {
@@ -153,16 +160,16 @@ async def main() -> None:
                     },
                 }
                 for _ in range(2):
-                    client.post(
+                    response = await client.post(
                         "http://bot:8080/webhook",
                         json=payload,
                         headers={
                             "X-Telegram-Bot-Api-Secret-Token": "loadtest_secret_0123456789abcdef"
                         },
-                    ).raise_for_status()
+                    )
+                    response.raise_for_status()
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
-                    worker.dispatch_downloads()
                     async with sessions() as session:
                         compact = await session.scalar(
                             select(DownloadJob).where(DownloadJob.request_key == key)
@@ -175,7 +182,8 @@ async def main() -> None:
                     compact.prepared_data["mode"] == "compact"
                     and compact.prepared_data["size_bytes"] <= prepared.size_bytes * 0.8
                 )
-                assert client.get("/stats").json()["audio_by_chat"][str(user_id)] == 2
+                counts = (await client.get("/stats")).raise_for_status().json()["audio_by_chat"]
+                assert counts[str(user_id)] == 2
                 print(f"compact {format}: sent once after callback replay", flush=True)
     finally:
         await engine.dispose()

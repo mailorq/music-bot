@@ -258,12 +258,11 @@ jobs:
           docker compose --profile loadtest run -T --pull never --rm --no-deps --entrypoint python dispatcher - verify < loadtest/scenarios/broker_persistence.py
       - name: verify worker delivery outcomes
         run: |
-          docker compose --profile loadtest --profile delivery up --no-build --pull never --wait --wait-timeout 120 -d worker telegram-stub
+          docker compose --profile loadtest --profile delivery up --no-build --pull never --wait --wait-timeout 120 -d worker telegram-stub dispatcher beat
           docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/scenarios/delivery_smoke.py
       - name: verify scheduler recovery after broker recreation
         timeout-minutes: 4
         run: |
-          docker compose --profile loadtest --profile delivery up --no-build --pull never --wait --wait-timeout 90 -d dispatcher beat
           docker compose --profile loadtest --profile delivery exec -T worker python /loadtest/scenarios/scheduler_recovery.py
           beat=$(docker compose --profile loadtest --profile delivery ps -q beat)
           before=$(docker inspect --format '{{.State.StartedAt}}/{{.RestartCount}}' "$beat")

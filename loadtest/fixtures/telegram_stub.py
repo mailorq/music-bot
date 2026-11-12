@@ -83,8 +83,6 @@ async def send_audio(request: web.Request) -> web.Response:
     audio_control.remaining = max(0, audio_control.remaining - 1)
     if mode == "retry":
         return web.json_response({"ok": False, "parameters": {"retry_after": 1}}, status=429)
-    if mode == "server_error":
-        return web.json_response({"ok": False}, status=503)
     if mode == "rejected":
         return web.json_response({"ok": False}, status=403)
     audio_by_chat[chat_id] = audio_by_chat.get(chat_id, 0) + 1
@@ -92,6 +90,8 @@ async def send_audio(request: web.Request) -> web.Response:
     accepted_formats[part_format] += 1
     if len(audio_by_chat) > 4096:
         audio_by_chat.popitem(last=False)
+    if mode == "server_error":
+        return web.json_response({"ok": False}, status=503)
     if mode == "malformed":
         return web.Response(text="{", content_type="application/json")
     if mode == "disconnect":
