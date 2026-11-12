@@ -48,6 +48,10 @@ The fixture uses internal-only Docker bridges, including globally classified tes
 
 Webhook `/health` checks both Redis clients and PostgreSQL. It does not certify provider availability or Telegram delivery. Polling has no webhook listener. Observe process exit/restart and useful work separately: a running consumer without completed tasks is not ready.
 
+Before switching a bot from webhook to polling, stop its existing ingress instances. Call Telegram `deleteWebhook` with `drop_pending_updates=false` through the operator's Bot API client, then confirm that `getWebhookInfo` returns an empty URL. Start one polling instance with `WEBHOOK_BASE_URL` unset. To switch back, stop polling and start webhook ingress with its URL and secret configured.
+
+Apply connection, request body and read time limits at the public reverse proxy. Pass the Telegram secret header and uncompressed JSON to the loopback webhook binding. The bot bounds authenticated body reads to 64 KiB and five seconds and holds its admission slot through dispatch.
+
 Check each Celery service with `inspect ping`, its log, broker consumer count and job transitions. Sample `download_jobs` by status, oldest pending `created_at`, expired processing lease, and delivery-start marker. Query RabbitMQ ready/unacknowledged messages and Redis memory/blocked clients. Observe container RSS, CPU throttling, OOM events and worker tmpfs. Define alert thresholds from the deployment workload; the Compose stack provides no automatic recovery for a hung process.
 
 Prometheus scrapes bot metrics. Worker state and datastore/container measurements require SQL, broker/Redis diagnostics or deployment exporters. Grafana/Loki/Alloy are optional during local verification; start only the services needed for each check.
@@ -70,7 +74,7 @@ For a known dead worker, inspect and lock the exact row before changing its dead
 
 Inspect job ID, user/chat, attempt, timestamps, marker and any stored file ID without exposing tokens or track payloads in public logs. Check the recipient's actual outcome through an operator-supported channel. A confirmed missing file can be requested in a new Telegram message; it receives a new request key and normal quotas. Do not clear the marker or reset terminal status speculatively. Confirmed sends whose completion persistence failed may require a fenced administrative status correction.
 
-Resolve within the seven-day terminal retention window. Retention is not a durable delivery audit archive. HTTP 5xx retries remain a possible duplicate boundary; Telegram provides no shared idempotency key.
+Resolve within the seven-day terminal retention window. Telegram HTTP 5xx responses enter the same reconciliation path because delivery may have occurred before the error response.
 
 ## backup and restore
 

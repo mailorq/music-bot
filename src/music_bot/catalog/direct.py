@@ -29,6 +29,10 @@ class DirectMetadataInvalid(Exception):
     pass
 
 
+class _TrackExtractionUnavailable(DirectMetadataBusy):
+    pass
+
+
 class _AppleSong(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
 
@@ -127,6 +131,9 @@ class DirectResolver:
         except (SDKBusy, ProcessBusy) as error:
             DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "busy").inc()
             raise DirectMetadataBusy("provider is busy") from error
+        except _TrackExtractionUnavailable:
+            DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "error").inc()
+            raise
         except TimeoutError as error:
             self._gate.failed(direct.provider)
             DIRECT_PROVIDER_REQUESTS.labels(direct.provider.value, "timeout").inc()
@@ -228,6 +235,9 @@ class DirectResolver:
         except subprocess.CalledProcessError as error:
             if error.returncode == 2:
                 raise DirectMetadataInvalid("track metadata is invalid") from error
+            if error.returncode == 3:
+                # yt-dlp cannot reliably distinguish a missing track from an upstream failure
+                raise _TrackExtractionUnavailable("track extraction failed") from error
             raise DirectMetadataBusy("track extractor is unavailable") from error
         except ValueError as error:
             raise DirectMetadataBusy("track extractor response is invalid") from error

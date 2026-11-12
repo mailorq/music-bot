@@ -1,12 +1,58 @@
+import io
+import subprocess
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
-from music_bot.catalog.direct import DirectMetadataInvalid, DirectResolver
-from music_bot.catalog.direct_extract import extract
+from music_bot.catalog.direct import DirectMetadataBusy, DirectMetadataInvalid, DirectResolver
+from music_bot.catalog.direct_extract import extract, run
+from music_bot.catalog.gate import ProviderGate, ProviderUnavailable
 from music_bot.catalog.url_parser import parse_direct_track_url
 from music_bot.models import Provider
+
+
+def test_direct_child_reports_track_extraction_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    direct = parse_direct_track_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    monkeypatch.setattr(
+        "sys.stdin", SimpleNamespace(buffer=io.BytesIO(direct.model_dump_json().encode()))
+    )
+
+    def unavailable(*args: object) -> None:
+        raise YtDlpDownloadError("fixture track unavailable")
+
+    monkeypatch.setattr("music_bot.catalog.direct_extract.extract", unavailable)
+    with pytest.raises(SystemExit) as error:
+        run()
+    assert error.value.code == 3
+
+
+@pytest.mark.parametrize("exit_code", [3, 1])
+async def test_shared_catalog_circuit_distinguishes_direct_exit_codes(
+    monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    monkeypatch.setattr(
+        "music_bot.catalog.direct.run_python",
+        AsyncMock(side_effect=subprocess.CalledProcessError(exit_code, "fixture")),
+    )
+    gate = ProviderGate()
+    resolver = DirectResolver(None, None, gate=gate)
+    direct = parse_direct_track_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    try:
+        for _ in range(3):
+            with pytest.raises(DirectMetadataBusy):
+                await resolver.resolve(direct)
+        if exit_code == 1:
+            with pytest.raises(ProviderUnavailable):
+                await gate.acquire(Provider.YOUTUBE_MUSIC, timeout=1)
+        else:
+            host = await gate.acquire(Provider.YOUTUBE_MUSIC, timeout=1)
+            gate.release(host)
+    finally:
+        await resolver.aclose()
 
 
 @pytest.mark.asyncio

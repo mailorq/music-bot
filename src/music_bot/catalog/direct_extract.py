@@ -4,6 +4,7 @@ from typing import Any
 
 import orjson
 from yt_dlp import YoutubeDL
+from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
 from music_bot.catalog.metadata import extracted_metadata
 from music_bot.catalog.url_parser import parse_direct_track_url
@@ -77,6 +78,8 @@ def run() -> None:
     direct = DirectTrackUrl.model_validate_json(sys.stdin.buffer.read(4097))
     try:
         track = extract(direct)
+    except YtDlpDownloadError:
+        raise SystemExit(3) from None
     except ValueError:
         raise SystemExit(2) from None
     sys.stdout.buffer.write(orjson.dumps(track.model_dump(mode="json")))

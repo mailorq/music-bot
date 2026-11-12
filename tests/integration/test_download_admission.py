@@ -11,13 +11,62 @@ from music_bot.jobs.admission import AdmissionResult, DownloadAdmission
 from music_bot.models import Provider, Track
 from music_bot.storage.postgres import (
     DownloadJob,
+    DownloadQueueFull,
     DownloadRequestAlias,
+    EnqueuedDownload,
     create_async_sessions,
     enqueue_download,
 )
 from music_bot.storage.redis import RateLimiter
 
 pytestmark = pytest.mark.integration
+
+
+async def test_pending_job_bounds_aliases_and_keeps_existing_replays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("music_bot.storage.postgres._MAX_DOWNLOAD_ALIASES", 2, raising=False)
+    user_id = uuid.uuid4().int % 10**12
+    keys = [uuid.uuid4().hex for _ in range(4)]
+    track = Track(
+        provider=Provider.YOUTUBE,
+        provider_id="dQw4w9WgXcQ",
+        title="Sample",
+        artist="Sample",
+        duration_seconds=180,
+        url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        direct=True,
+    )
+    sessions, engine = create_async_sessions(os.environ["TEST_DATABASE_URL"])
+
+    async def enqueue(key: str) -> EnqueuedDownload:
+        return await enqueue_download(
+            sessions, key, user_id, user_id, track, dedupe_active_track=True
+        )
+
+    try:
+        parent = await enqueue(keys[0])
+        assert parent.created
+        results = await asyncio.gather(*(enqueue(key) for key in keys[1:]), return_exceptions=True)
+        assert sum(isinstance(result, DownloadQueueFull) for result in results) == 1
+        async with sessions() as session:
+            aliases = list(
+                await session.scalars(
+                    select(DownloadRequestAlias.request_key).where(
+                        DownloadRequestAlias.job_id == parent.id
+                    )
+                )
+            )
+        assert len(aliases) == 2
+        for key in aliases:
+            result = await enqueue(key)
+            assert not result.created and result.id == parent.id
+    finally:
+        try:
+            async with sessions.begin() as session:
+                await session.execute(delete(DownloadJob).where(DownloadJob.user_id == user_id))
+        finally:
+            await engine.dispose()
 
 
 @pytest.mark.parametrize("same_request", [True, False])

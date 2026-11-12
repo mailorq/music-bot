@@ -7,6 +7,29 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext, suppress
 
 METADATA_PROCESS_PARALLELISM = 1
+_CHILD_ENV_KEYS = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "PYTHONPATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "DENO_DIR",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+    }
+)
 
 
 class ProcessBusy(Exception):
@@ -19,7 +42,7 @@ def python_child(module: str) -> list[str]:
 
 def _child_environment() -> dict[str, str]:
     environment = {
-        key: value for key, value in os.environ.items() if not key.casefold().endswith("_proxy")
+        key: value for key in _CHILD_ENV_KEYS if (value := os.environ.get(key)) is not None
     }
     return {**environment, "MUSIC_BOT_PARENT_PID": str(os.getpid())}
 

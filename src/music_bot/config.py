@@ -7,7 +7,9 @@ DOWNLOAD_TASK_TIME_LIMIT_SECONDS = 600
 
 
 class DatabaseSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_ignore_empty=True, extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_ignore_empty=True, extra="ignore", hide_input_in_errors=True
+    )
 
     database_sync_url: str = "postgresql+psycopg://music:music@localhost:5432/music"
 

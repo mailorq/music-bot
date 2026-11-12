@@ -9,7 +9,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import CommandStart
-from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
+from aiogram.webhook.aiohttp_server import setup_application
 from aiohttp import web
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -17,6 +17,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.exc import SQLAlchemyError
 
 from music_bot.bot.handlers import BotHandlers
+from music_bot.bot.webhook import BODY_LIMIT, TelegramWebhook
 from music_bot.catalog.direct import DirectResolver
 from music_bot.catalog.gate import ProviderGate
 from music_bot.catalog.providers import SearchBackend, YoutubeSearchProvider, iTunesSearchAdapter
@@ -185,16 +186,16 @@ class MusicBot:
             request: web.Request,
             handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
         ) -> web.StreamResponse:
-            try:
-                await asyncio.wait_for(slots.acquire(), timeout=0.05)
-            except TimeoutError:
-                raise web.HTTPServiceUnavailable() from None
-            try:
+            if slots.locked():
+                raise web.HTTPServiceUnavailable()
+            async with slots:
                 return await handler(request)
-            finally:
-                slots.release()
 
-        app = web.Application(client_max_size=64 * 1024, middlewares=[admit])
+        app = web.Application(
+            client_max_size=BODY_LIMIT,
+            handler_args={"auto_decompress": False},
+            middlewares=[admit],
+        )
 
         async def readiness(_: web.Request) -> web.Response:
             try:
@@ -208,13 +209,7 @@ class MusicBot:
 
         app.router.add_get("/health", readiness)
         secret = self.settings.webhook_secret.get_secret_value()
-        handler = SimpleRequestHandler(
-            dispatcher=self.dispatcher,
-            bot=self.bot,
-            secret_token=secret,
-            handle_in_background=False,
-        )
-        handler.register(app, path="/webhook")
+        app.router.add_post("/webhook", TelegramWebhook(self.bot, self.dispatcher, secret).handle)
         setup_application(app, self.dispatcher, bot=self.bot)
 
         async def lifespan(_: web.Application) -> AsyncIterator[None]:

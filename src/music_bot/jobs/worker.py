@@ -130,10 +130,10 @@ class _TelegramResponse(BaseModel):
     result: _TelegramMessage
 
 
-class RetryableDeliveryError(Exception):
-    def __init__(self, delay_seconds: int) -> None:
+class DeliveryRateLimitedError(Exception):
+    def __init__(self, delay_seconds: int | None) -> None:
         self.delay_seconds = delay_seconds
-        super().__init__("telegram delivery is temporarily unavailable")
+        super().__init__("telegram delivery is rate limited")
 
 
 class DeliveryUnknownError(Exception):
@@ -183,26 +183,27 @@ def _send_audio(chat_id: int, track: Track, media: MediaUpload, job_id: uuid.UUI
             files=files,
         ) as response,
     ):
-        transient = response.status_code == 429 or response.status_code >= 500
-        if not transient:
+        if response.status_code >= 500:
+            raise DeliveryUnknownError("telegram returned a server error after upload")
+        rate_limited = response.status_code == 429
+        if not rate_limited:
             response.raise_for_status()
         body = bytearray()
         for chunk in response.iter_bytes(chunk_size=4096):
             body.extend(chunk)
             if len(body) > 64 * 1024:
-                if transient:
-                    raise RetryableDeliveryError(15)
+                if rate_limited:
+                    raise DeliveryRateLimitedError(15)
                 raise DeliveryUnknownError("telegram response is too large")
-    if transient:
-        delay = 15
-        if response.status_code == 429:
-            try:
-                retry_after = orjson.loads(body).get("parameters", {}).get("retry_after")
-                if isinstance(retry_after, int) and not isinstance(retry_after, bool):
-                    delay = min(max(retry_after, 1), 300)
-            except ValueError, AttributeError:
-                pass
-        raise RetryableDeliveryError(delay)
+    if rate_limited:
+        delay: int | None = 15
+        try:
+            retry_after = orjson.loads(body).get("parameters", {}).get("retry_after")
+            if isinstance(retry_after, int) and not isinstance(retry_after, bool):
+                delay = max(retry_after, 1) if retry_after <= 300 else None
+        except ValueError, AttributeError:
+            pass
+        raise DeliveryRateLimitedError(delay)
     try:
         parsed = _TelegramResponse.model_validate_json(body)
     except (ValidationError, ValueError) as error:
@@ -287,17 +288,15 @@ def run_download(job_id: str) -> None:
             job.chat_id, "The original audio is already compact. No additional file was sent."
         )
         return
-    except RetryableDeliveryError as error:
+    except DeliveryRateLimitedError as error:
         with database_session(sessions) as session:
-            retrying = fail_download(
+            fail_download(
                 session,
                 parsed_id,
                 job.attempts,
-                "telegram_transient",
+                "telegram_rate_limited",
                 retry_delay_seconds=error.delay_seconds,
             )
-        if not retrying:
-            _notify_failure(job.chat_id)
         return
     except httpx.ConnectError, httpx.ConnectTimeout:
         with database_session(sessions) as session:

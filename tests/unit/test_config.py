@@ -17,8 +17,9 @@ def test_settings_reject_invalid_search_timeout() -> None:
 
 @pytest.mark.parametrize("secret", ["short", "a" * 257, "a" * 31 + "!"])
 def test_settings_reject_weak_webhook_secret(secret: str) -> None:
-    with pytest.raises(ValidationError):
-        Settings(bot_token="test-secret", webhook_secret=secret)
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None, bot_token="test-secret", webhook_secret=secret)
+    assert "input_value=" not in str(error.value)
 
 
 def test_database_and_beat_settings_do_not_require_bot_token(

@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -72,4 +73,10 @@ def run() -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4:
+        delay, control = sys.argv[2:]
+        del sys.argv[2:]
+        os.environ["LOAD_PREPARE_DELAY_SECONDS"] = delay
+        if control:
+            os.environ["LOAD_FAULT_CONTROL_DIRECTORY"] = control
     run()
